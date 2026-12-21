@@ -422,4 +422,25 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
     await page.getByTestId('revoke-grant-reviewer@client.example').click();
     await expect(page.getByTestId('grants-list')).toHaveCount(0);
   });
+
+  test('handles live SPAPS pending email confirmation (tokens: null) cleanly on Create account', async ({
+    page,
+  }) => {
+    mockSpaps.requireEmailConfirmationOnRegister = true;
+    try {
+      await page.goto(`${appUrl}/`);
+      await page.getByRole('button', { name: 'Password', exact: true }).click();
+      await page.getByRole('button', { name: 'Create account', exact: true }).click();
+      await page.locator('#spaps-pw-email').fill('pending-confirm@partner.example');
+      await page.locator('#spaps-pw-password').fill('ValidPassword123!');
+      await page.getByRole('button', { name: 'Create account', exact: true }).click();
+
+      await expect(page.getByTestId('signup-confirmation-sent')).toBeVisible();
+      await expect(page.getByTestId('signup-confirmation-sent')).toContainText(
+        'pending-confirm@partner.example',
+      );
+    } finally {
+      mockSpaps.requireEmailConfirmationOnRegister = false;
+    }
+  });
 });

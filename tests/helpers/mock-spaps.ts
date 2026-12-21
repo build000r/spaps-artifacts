@@ -48,6 +48,7 @@ export class MockSpapsServer {
 
   readonly requests: RecordedSpapsRequest[] = [];
   outageMode = false;
+  requireEmailConfirmationOnRegister = false;
   url = '';
 
   constructor() {
@@ -288,6 +289,18 @@ export class MockSpapsServer {
         return;
       }
       const { user } = this.seedUser({ email, password, entitlements: [] });
+      if (this.requireEmailConfirmationOnRegister) {
+        this.writeJson(res, 201, {
+          success: true,
+          data: {
+            tokens: null,
+            token_type: 'Bearer',
+            user: { id: user.id, email: user.email, role: user.role },
+            email_confirmed: false,
+          },
+        });
+        return;
+      }
       this.writeJson(res, 200, { success: true, data: this.buildAuthSuccessPayload(user) });
       return;
     }

@@ -63,6 +63,7 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [magicLinkSentTo, setMagicLinkSentTo] = useState<string | null>(null);
+  const [signupConfirmationEmail, setSignupConfirmationEmail] = useState<string | null>(null);
 
   const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeState | null>(initialMfaChallenge);
   const [mfaCode, setMfaCode] = useState<string>('');
@@ -172,6 +173,12 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
 
       if ('mfa_required' in res) {
         handleMfaResult(res);
+        return;
+      }
+
+      if (!res.access_token) {
+        setSignupConfirmationEmail(trimmedEmail);
+        setPassword('');
         return;
       }
 
@@ -429,6 +436,44 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
             )}
 
             {activeTab === 'password' && hasPassword && (
+              signupConfirmationEmail ? (
+                <div
+                  className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5"
+                  data-testid="signup-confirmation-sent"
+                >
+                  <div className="flex items-center gap-2 text-sm font-medium text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Confirm your email to sign in
+                  </div>
+                  <p className="text-xs text-emerald-800 leading-relaxed">
+                    Account created for <span className="font-mono font-medium">{signupConfirmationEmail}</span>. Check your inbox for the Sweet Potato (SPAPS) confirmation link, then return here to sign in.
+                  </p>
+                  <div className="flex items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSignupConfirmationEmail(null);
+                        setPasswordMode('signin');
+                      }}
+                      className="text-xs font-medium text-emerald-950 underline underline-offset-2 cursor-pointer"
+                    >
+                      Back to Sign in
+                    </button>
+                    {hasMagicLink && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignupConfirmationEmail(null);
+                          setActiveTab('magic_link');
+                        }}
+                        className="text-xs font-medium text-emerald-900 underline underline-offset-2 cursor-pointer"
+                      >
+                        Use Magic Link instead
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
               <form onSubmit={handlePasswordSubmit} className="space-y-3.5" data-testid="password-form">
                 <div className="space-y-1.5">
                   <label htmlFor="spaps-pw-email" className="block text-xs font-medium text-stone-700">
@@ -505,6 +550,7 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
                   )}
                 </div>
               </form>
+              )
             )}
 
             {hasPasskey && (
