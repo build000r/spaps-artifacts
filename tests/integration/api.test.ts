@@ -1,0 +1,484 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp, type CreatedApp } from '../../server/app.js';
+import { compileArtifactTsx } from '../../server/compiler.js';
+import type {
+  ArtifactDetailResponse,
+  ArtifactGrant,
+  ArtifactListResponse,
+  CompileResponse,
+  HealthResponse,
+  MeResponse,
+} from '../../shared/types.js';
+import { MockSpapsServer } from '../helpers/mock-spaps.js';
+
+const VALID_TSX = `
+import React, { useState } from 'react';
+import { Sparkles } from 'lucide-react';
+
+export default function CounterDemo(): React.ReactElement {
+  const [n, setN] = useState<number>(1);
+  return (
+    <div className="p-6 bg-white text-stone-900">
+      <Sparkles className="w-4 h-4" />
+      <button type="button" onClick={() => setN((v) => v + 1)}>Count: {n}</button>
+    </div>
+  );
+}
+`;
+
+describe('SPAPS Artifacts Server & Compiler Integration Suite', () => {
+  let mockSpaps: MockSpapsServer;
+  let createdApp: CreatedApp;
+  let httpServer: http.Server;
+  let baseUrl = '';
+  let tempDataDir = '';
+
+  let ownerUser: { id: string; email: string; token: string };
+  let teammateUser: { id: string; email: string; token: string };
+  let guestUser: { id: string; email: string; token: string };
+  let externalUser: { id: string; email: string; token: string };
+
+  beforeAll(async () => {
+    tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spaps-artifacts-test-'));
+    mockSpaps = new MockSpapsServer();
+    const spapsUrl = await mockSpaps.start();
+
+    const owner = mockSpaps.seedUser({
+      email: 'owner@acme.example',
+      entitlements: ['team_member'],
+    });
+    ownerUser = { id: owner.user.id, email: owner.user.email, token: owner.token };
+
+    const teammate = mockSpaps.seedUser({
+      email: 'teammate@acme.example',
+      entitlements: ['team_member'],
+    });
+    teammateUser = { id: teammate.user.id, email: teammate.user.email, token: teammate.token };
+
+    const guest = mockSpaps.seedUser({
+      email: 'guest@outsider.example',
+      entitlements: [],
+    });
+    guestUser = { id: guest.user.id, email: guest.user.email, token: guest.token };
+
+    const ext = mockSpaps.seedUser({
+      email: 'external@example.com',
+      entitlements: [],
+    });
+    externalUser = { id: ext.user.id, email: ext.user.email, token: ext.token };
+
+    createdApp = await createApp({
+      dataDir: tempDataDir,
+      spapsApiUrl: spapsUrl,
+      spapsApiKey: mockSpaps.serverSecretKey,
+      publicSpapsApiUrl: spapsUrl,
+      publicSpapsPublishableKey: mockSpaps.browserPublishableKey,
+      teamEntitlementKey: 'team_member',
+      teamEmailDomains: [],
+    });
+
+    httpServer = http.createServer(createdApp.app);
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = httpServer.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    if (httpServer?.listening) {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+    createdApp?.close();
+    if (mockSpaps?.url) {
+      await mockSpaps.stop();
+    }
+    if (tempDataDir) {
+      fs.rmSync(tempDataDir, { recursive: true, force: true });
+    }
+  });
+
+  async function api(
+    route: string,
+    opts: { method?: string; token?: string; body?: unknown } = {},
+  ): Promise<{ status: number; json: Record<string, unknown>; text: string }> {
+    const headers: Record<string, string> = {};
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(`${baseUrl}${route}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // non-json
+    }
+    return { status: res.status, json, text };
+  }
+
+  describe('TypeScript Artifact Compiler & Allowlist', () => {
+    it('compiles valid TSX offline with bundled JS and Tailwind utility CSS', async () => {
+      const res = await compileArtifactTsx(VALID_TSX);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.compiledJs.length).toBeGreaterThan(1000);
+        expect(res.compiledCss).toContain('.bg-white');
+        expect(res.compiledCss).toContain('.p-6');
+      }
+    });
+
+    it('rejects broken TypeScript syntax and type errors with structured diagnostics', async () => {
+      const brokenSyntax = await compileArtifactTsx('export default function Bad( { return <div/>; }');
+      expect(brokenSyntax.ok).toBe(false);
+      if (!brokenSyntax.ok) {
+        expect(brokenSyntax.diagnostics.length).toBeGreaterThan(0);
+        expect(brokenSyntax.diagnostics[0]?.line).toBeGreaterThanOrEqual(1);
+        expect(brokenSyntax.diagnostics[0]?.column).toBeGreaterThanOrEqual(1);
+      }
+
+      const typeError = await compileArtifactTsx(`
+        import React from 'react';
+        export default function BadTypes(): React.ReactElement {
+          const count: number = "not a number";
+          return <div>{count}</div>;
+        }
+      `);
+      expect(typeError.ok).toBe(false);
+      if (!typeError.ok) {
+        expect(typeError.diagnostics.some((d) => d.message.includes('string'))).toBe(true);
+      }
+    });
+
+    it('rejects // @ts-nocheck bypasses', async () => {
+      const res = await compileArtifactTsx(`
+        // @ts-nocheck
+        import React from 'react';
+        export default function Bypass() { return <div />; }
+      `);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics.some((d) => d.message.includes('@ts-nocheck'))).toBe(true);
+      }
+    });
+
+    it('rejects disallowed imports (fs, remote URLs, relative paths, dynamic import)', async () => {
+      const fsImport = await compileArtifactTsx(`
+        import fs from 'fs';
+        import React from 'react';
+        export default function BadFs() { return <div>{String(Boolean(fs))}</div>; }
+      `);
+      expect(fsImport.ok).toBe(false);
+      if (!fsImport.ok) {
+        expect(fsImport.diagnostics.some((d) => d.message.includes('Disallowed import "fs"'))).toBe(true);
+      }
+
+      const remoteImport = await compileArtifactTsx(`
+        import x from 'https://cdn.example.com/evil.js';
+        import React from 'react';
+        export default function BadUrl() { return <div>{String(x)}</div>; }
+      `);
+      expect(remoteImport.ok).toBe(false);
+      if (!remoteImport.ok) {
+        expect(remoteImport.diagnostics.some((d) => d.message.includes('Disallowed import'))).toBe(true);
+      }
+
+      const relImport = await compileArtifactTsx(`
+        import x from './secret';
+        import React from 'react';
+        export default function BadRel() { return <div>{String(x)}</div>; }
+      `);
+      expect(relImport.ok).toBe(false);
+      if (!relImport.ok) {
+        expect(relImport.diagnostics.some((d) => d.message.includes('Disallowed import'))).toBe(true);
+      }
+    });
+
+    it('supports authenticated POST /api/artifacts/compile for live preview', async () => {
+      const unauth = await api('/api/artifacts/compile', {
+        method: 'POST',
+        body: { sourceTsx: VALID_TSX },
+      });
+      expect(unauth.status).toBe(401);
+
+      const authRes = await api('/api/artifacts/compile', {
+        method: 'POST',
+        token: ownerUser.token,
+        body: { sourceTsx: VALID_TSX },
+      });
+      expect(authRes.status).toBe(200);
+      const body = authRes.json as unknown as CompileResponse;
+      expect(body.ok).toBe(true);
+    });
+  });
+
+  describe('Health, Public Access & SPAPS Endpoint Contract', () => {
+    it('probes GET ${SPAPS_API_URL}/health and reports healthy status', async () => {
+      const res = await api('/api/health');
+      expect(res.status).toBe(200);
+      const body = res.json as unknown as HealthResponse;
+      expect(body.ok).toBe(true);
+      expect(body.spaps?.reachable).toBe(true);
+      expect(mockSpaps.requests.some((r) => r.path === '/health')).toBe(true);
+    });
+
+    it('serves public seeded artifact anonymously with compiled bundle and accessReason=public', async () => {
+      const res = await api('/api/artifacts/saas-roi-payback-modeler');
+      expect(res.status).toBe(200);
+      const data = res.json as unknown as ArtifactDetailResponse;
+      expect(data.accessReason).toBe('public');
+      expect(data.isOwner).toBe(false);
+      expect(data.grants).toBeUndefined();
+      expect(data.artifact.compiledJs.length).toBeGreaterThan(1000);
+      expect(data.artifact.compiledCss.length).toBeGreaterThan(100);
+    });
+
+    it('verifies /api/me live against SPAPS and returns Team vs Guest truthfully', async () => {
+      const teamMe = await api('/api/me', { token: ownerUser.token });
+      expect(teamMe.status).toBe(200);
+      const teamData = teamMe.json as unknown as MeResponse;
+      expect(teamData.user.email).toBe('owner@acme.example');
+      expect(teamData.isTeamMember).toBe(true);
+      expect(teamData.teamReason).toBe('spaps_entitlement');
+
+      const guestMe = await api('/api/me', { token: guestUser.token });
+      expect(guestMe.status).toBe(200);
+      const guestData = guestMe.json as unknown as MeResponse;
+      expect(guestData.isTeamMember).toBe(false);
+      expect(guestData.teamReason).toBe('none');
+    });
+  });
+
+  describe('Private, Team Entitlement & External Invite Flows', () => {
+    let privateArtifactId = '';
+    let privateArtifactSlug = '';
+    let teamArtifactSlug = '';
+
+    it('creates private artifact and enforces 401 anonymous (zero leak), 403 non-invited, 200 owner', async () => {
+      const created = await api('/api/artifacts', {
+        method: 'POST',
+        token: ownerUser.token,
+        body: {
+          title: 'Secret Board Deck',
+          sourceTsx: VALID_TSX,
+          visibility: 'private',
+        },
+      });
+      expect(created.status).toBe(201);
+      const createdData = created.json as unknown as ArtifactDetailResponse;
+      privateArtifactId = createdData.artifact.id;
+      privateArtifactSlug = createdData.artifact.slug;
+
+      // Anonymous -> 401 with ZERO source, bundle, or title leaked
+      const anon = await api(`/api/artifacts/${privateArtifactSlug}`);
+      expect(anon.status).toBe(401);
+      expect(anon.json).toEqual({ error: 'Authentication required', requiresAuth: true });
+      expect(anon.text).not.toContain('Secret Board Deck');
+      expect(anon.text).not.toContain('CounterDemo');
+      expect(anon.text).not.toContain('compiledJs');
+
+      // Signed-in non-invited user -> 403 with ZERO source leaked
+      const nonInvited = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: guestUser.token,
+      });
+      expect(nonInvited.status).toBe(403);
+      expect(nonInvited.text).not.toContain('Secret Board Deck');
+      expect(nonInvited.text).not.toContain('CounterDemo');
+      expect(nonInvited.text).not.toContain('compiledJs');
+
+      // Owner -> 200 with accessReason=owner and grants array
+      const ownerView = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: ownerUser.token,
+      });
+      expect(ownerView.status).toBe(200);
+      const ownerData = ownerView.json as unknown as ArtifactDetailResponse;
+      expect(ownerData.accessReason).toBe('owner');
+      expect(ownerData.isOwner).toBe(true);
+      expect(Array.isArray(ownerData.grants)).toBe(true);
+    });
+
+    it('enforces live SPAPS team_member entitlement on team artifacts and instant revocation', async () => {
+      const created = await api('/api/artifacts', {
+        method: 'POST',
+        token: ownerUser.token,
+        body: {
+          title: 'Internal Team Metrics',
+          sourceTsx: VALID_TSX,
+          visibility: 'team',
+        },
+      });
+      expect(created.status).toBe(201);
+      teamArtifactSlug = (created.json as unknown as ArtifactDetailResponse).artifact.slug;
+
+      // Signed-in teammate WITH team_member entitlement -> 200
+      const teammateRes = await api(`/api/artifacts/${teamArtifactSlug}`, {
+        token: teammateUser.token,
+      });
+      expect(teammateRes.status).toBe(200);
+      const teammateData = teammateRes.json as unknown as ArtifactDetailResponse;
+      expect(teammateData.accessReason).toBe('team_entitlement');
+      expect(teammateData.isOwner).toBe(false);
+      expect(teammateData.grants).toBeUndefined();
+
+      // Signed-in guest WITHOUT team_member entitlement -> 403
+      const guestRes = await api(`/api/artifacts/${teamArtifactSlug}`, {
+        token: guestUser.token,
+      });
+      expect(guestRes.status).toBe(403);
+      expect(guestRes.text).not.toContain('Internal Team Metrics');
+
+      // Flip teammate's team_member entitlement OFF in SPAPS -> immediately 403!
+      mockSpaps.setEntitlement(teammateUser.id, 'team_member', false);
+      const revokedTeamRes = await api(`/api/artifacts/${teamArtifactSlug}`, {
+        token: teammateUser.token,
+      });
+      expect(revokedTeamRes.status).toBe(403);
+
+      // Restore entitlement for later tests
+      mockSpaps.setEntitlement(teammateUser.id, 'team_member', true);
+    });
+
+    it('supports external email invite -> explicit_invite 200 -> owner revoke -> immediate 403', async () => {
+      // Owner invites external@example.com
+      const grantRes = await api(`/api/artifacts/${privateArtifactId}/grants`, {
+        method: 'POST',
+        token: ownerUser.token,
+        body: { email: 'External@Example.com' },
+      });
+      expect(grantRes.status).toBe(201);
+      const grant = grantRes.json.grant as ArtifactGrant;
+      expect(grant.granteeEmail).toBe('external@example.com');
+      expect(grant.status).toBe('pending');
+
+      // Invited external user opens private artifact -> 200 explicit_invite
+      const extView = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: externalUser.token,
+      });
+      expect(extView.status).toBe(200);
+      const extData = extView.json as unknown as ArtifactDetailResponse;
+      expect(extData.accessReason).toBe('explicit_invite');
+      expect(extData.isOwner).toBe(false);
+      expect(extData.grants).toBeUndefined();
+
+      // External user also sees it under sharedWithMe (with zero source/compiledJs leaked in list)
+      const listRes = await api('/api/artifacts', { token: externalUser.token });
+      expect(listRes.status).toBe(200);
+      const listData = listRes.json as unknown as ArtifactListResponse;
+      expect(listData.sharedWithMe.some((a) => a.slug === privateArtifactSlug)).toBe(true);
+      expect(listData.teamByAuthor).toEqual([]);
+      expect(listRes.text).not.toContain('sourceTsx');
+      expect(listRes.text).not.toContain('compiledJs');
+
+      // Owner inspects grants and sees grant lazily bound to Active
+      const ownerInspect = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: ownerUser.token,
+      });
+      const updatedGrant = (ownerInspect.json as unknown as ArtifactDetailResponse).grants?.find(
+        (g) => g.id === grant.id,
+      );
+      expect(updatedGrant?.status).toBe('active');
+      expect(updatedGrant?.granteeUserId).toBe(externalUser.id);
+
+      // Owner revokes grant -> next request immediately returns 403
+      const revokeRes = await api(`/api/artifacts/${privateArtifactId}/grants/${grant.id}`, {
+        method: 'DELETE',
+        token: ownerUser.token,
+      });
+      expect(revokeRes.status).toBe(200);
+
+      const afterRevoke = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: externalUser.token,
+      });
+      expect(afterRevoke.status).toBe(403);
+      expect(afterRevoke.text).not.toContain('Secret Board Deck');
+    });
+
+    it('blocks cross-user IDOR on PUT/DELETE/grant/revoke and ignores spoofed ?user_id=', async () => {
+      // Non-owner attempts PUT, DELETE, grant, revoke -> all 403
+      const putAttempt = await api(`/api/artifacts/${privateArtifactId}`, {
+        method: 'PUT',
+        token: teammateUser.token,
+        body: { title: 'Hijacked', visibility: 'public' },
+      });
+      expect(putAttempt.status).toBe(403);
+
+      const grantAttempt = await api(`/api/artifacts/${privateArtifactId}/grants`, {
+        method: 'POST',
+        token: teammateUser.token,
+        body: { email: 'attacker@evil.example' },
+      });
+      expect(grantAttempt.status).toBe(403);
+
+      const deleteAttempt = await api(`/api/artifacts/${privateArtifactId}`, {
+        method: 'DELETE',
+        token: teammateUser.token,
+      });
+      expect(deleteAttempt.status).toBe(403);
+
+      // Passing ?user_id=<ownerId> as guest NEVER bypasses SPAPS identity or entitlement check
+      const reqCountBefore = mockSpaps.requests.length;
+      const spoofedTeam = await api(
+        `/api/artifacts/${teamArtifactSlug}?user_id=${encodeURIComponent(ownerUser.id)}`,
+        { token: guestUser.token },
+      );
+      expect(spoofedTeam.status).toBe(403);
+
+      const entitlementCalls = mockSpaps.requests
+        .slice(reqCountBefore)
+        .filter((r) => r.path === '/api/entitlements/check');
+      expect(entitlementCalls.length).toBeGreaterThan(0);
+      for (const call of entitlementCalls) {
+        expect(call.query.user_id).toBe(guestUser.id);
+        expect(call.query.user_id).not.toBe(ownerUser.id);
+      }
+
+      // Spoofing ?user_id= on private artifact still returns 403
+      const spoofedPrivate = await api(
+        `/api/artifacts/${privateArtifactSlug}?user_id=${encodeURIComponent(ownerUser.id)}`,
+        { token: guestUser.token },
+      );
+      expect(spoofedPrivate.status).toBe(403);
+    });
+
+    it('returns 401 immediately for revoked/logged-out SPAPS token and 503 fail-closed on SPAPS 500 outage', async () => {
+      const disposable = mockSpaps.seedUser({
+        email: 'ephemeral@acme.example',
+        entitlements: ['team_member'],
+      });
+      const okBefore = await api('/api/me', { token: disposable.token });
+      expect(okBefore.status).toBe(200);
+
+      // Revoke token in mock SPAPS (equivalent to logout)
+      mockSpaps.revokeToken(disposable.token);
+      const afterRevoke = await api('/api/me', { token: disposable.token });
+      expect(afterRevoke.status).toBe(401);
+
+      const privateAfterRevoke = await api(`/api/artifacts/${privateArtifactSlug}`, {
+        token: disposable.token,
+      });
+      expect(privateAfterRevoke.status).toBe(401);
+
+      // Simulate SPAPS 500 outage -> must fail closed with 503
+      mockSpaps.outageMode = true;
+      try {
+        const outageMe = await api('/api/me', { token: ownerUser.token });
+        expect(outageMe.status).toBe(503);
+
+        const outagePrivate = await api(`/api/artifacts/${privateArtifactSlug}`, {
+          token: ownerUser.token,
+        });
+        expect(outagePrivate.status).toBe(503);
+      } finally {
+        mockSpaps.outageMode = false;
+      }
+    });
+  });
+});

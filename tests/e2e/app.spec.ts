@@ -1,0 +1,417 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test, expect } from '@playwright/test';
+import { createApp, type CreatedApp } from '../../server/app.js';
+import type { ArtifactDetailResponse, ArtifactGrant } from '../../shared/types.js';
+import { MockSpapsServer } from '../helpers/mock-spaps.js';
+
+const SANDBOX_PROBE_TSX = `
+import React, { useEffect, useState } from 'react';
+
+export default function SandboxProbe(): React.ReactElement {
+  const [parentStatus, setParentStatus] = useState<string>('checking');
+  const [storageStatus, setStorageStatus] = useState<string>('checking');
+
+  useEffect(() => {
+    try {
+      const parentDoc = window.parent.document;
+      setParentStatus(parentDoc ? 'LEAKED_PARENT' : 'PARENT_BLOCKED');
+    } catch {
+      setParentStatus('PARENT_BLOCKED');
+    }
+
+    try {
+      const ls = window.localStorage;
+      const keyCount = ls.length;
+      setStorageStatus(\`LEAKED_STORAGE_\${keyCount}\`);
+    } catch {
+      setStorageStatus('STORAGE_BLOCKED');
+    }
+  }, []);
+
+  return (
+    <div className="p-6 font-mono text-sm">
+      <div data-testid="probe-parent">{parentStatus}</div>
+      <div data-testid="probe-storage">{storageStatus}</div>
+    </div>
+  );
+}
+`;
+
+const PRIVATE_CLIENT_TSX = `
+import React, { useState } from 'react';
+
+export default function ConfidentialProposal(): React.ReactElement {
+  const [approved, setApproved] = useState(false);
+  return (
+    <div className="p-6 bg-white text-stone-900">
+      <h1 data-testid="private-artifact-heading">Confidential Client Artifact</h1>
+      <button
+        type="button"
+        data-testid="approve-scope-btn"
+        onClick={() => setApproved(true)}
+        className="mt-3 px-3 py-1.5 rounded bg-stone-900 text-white text-sm"
+      >
+        {approved ? 'Scope Approved' : 'Approve Scope'}
+      </button>
+    </div>
+  );
+}
+`;
+
+let mockSpaps: MockSpapsServer;
+let createdApp: CreatedApp;
+let httpServer: http.Server;
+let appUrl = '';
+let tempDataDir = '';
+
+let ownerToken = '';
+let externalEmail = 'invited-client@partner.example';
+let externalPassword = 'ExternalUser123!';
+
+test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
+  test.beforeAll(async () => {
+    const builtIndex = path.resolve(process.cwd(), 'dist', 'client', 'index.html');
+    if (!fs.existsSync(builtIndex)) {
+      throw new Error('dist/client/index.html not found. Run "npm run build" before "npm run test:e2e".');
+    }
+
+    tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spaps-artifacts-e2e-'));
+    mockSpaps = new MockSpapsServer();
+    const spapsUrl = await mockSpaps.start();
+
+    const owner = mockSpaps.seedUser({
+      email: 'alice@acme.example',
+      password: 'OwnerPassword123!',
+      entitlements: ['team_member'],
+    });
+    ownerToken = owner.token;
+
+    mockSpaps.seedUser({
+      email: externalEmail,
+      password: externalPassword,
+      entitlements: [],
+    });
+
+    createdApp = await createApp({
+      dataDir: tempDataDir,
+      spapsApiUrl: spapsUrl,
+      spapsApiKey: mockSpaps.serverSecretKey,
+      publicSpapsApiUrl: spapsUrl,
+      publicSpapsPublishableKey: mockSpaps.browserPublishableKey,
+      teamEntitlementKey: 'team_member',
+      teamEmailDomains: [],
+      clientDistDir: path.resolve(process.cwd(), 'dist', 'client'),
+    });
+
+    httpServer = http.createServer(createdApp.app);
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = httpServer.address() as AddressInfo;
+    appUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    if (httpServer?.listening) {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+    createdApp?.close();
+    if (mockSpaps?.url) {
+      await mockSpaps.stop();
+    }
+    if (tempDataDir) {
+      fs.rmSync(tempDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('renders public /a/:slug interactively inside sandboxed iframe with zero secret leakage', async ({
+    page,
+  }) => {
+    const wireLeaks: string[] = [];
+
+    page.on('request', (req) => {
+      const headersStr = JSON.stringify(req.headers());
+      const postData = req.postData() || '';
+      if (
+        headersStr.includes(mockSpaps.serverSecretKey) ||
+        postData.includes(mockSpaps.serverSecretKey) ||
+        /spaps_sec_[A-Za-z0-9_-]{8,}/.test(headersStr + postData)
+      ) {
+        wireLeaks.push(`REQUEST ${req.url()}`);
+      }
+    });
+
+    page.on('response', async (res) => {
+      const ct = res.headers()['content-type'] || '';
+      if (ct.includes('json') || ct.includes('javascript') || ct.includes('html')) {
+        try {
+          const text = await res.text();
+          if (
+            text.includes(mockSpaps.serverSecretKey) ||
+            /spaps_sec_[A-Za-z0-9_-]{8,}/.test(text)
+          ) {
+            wireLeaks.push(`RESPONSE ${res.url()}`);
+          }
+        } catch {
+          // ignore streaming/closed responses
+        }
+      }
+    });
+
+    await page.goto(`${appUrl}/a/saas-roi-payback-modeler`);
+
+    await expect(page.getByTestId('artifact-title')).toHaveText('SaaS ROI & Payback Modeler');
+
+    // Verify sandbox attribute is strictly "allow-scripts" with NO allow-same-origin
+    const iframeEl = page.getByTestId('artifact-sandbox-iframe');
+    await expect(iframeEl).toHaveAttribute('sandbox', 'allow-scripts');
+
+    // Interact with the live TypeScript artifact inside the iframe
+    const frame = page.frameLocator('[data-testid="artifact-sandbox-iframe"]');
+    await expect(frame.getByRole('heading', { name: 'SaaS ROI & Payback Modeler' })).toBeVisible();
+
+    const year3Before = await frame.getByTestId('year3-metric').innerText();
+    await frame.getByRole('button', { name: 'Aggressive' }).click();
+    await expect(frame.getByTestId('year3-metric')).not.toHaveText(year3Before);
+
+    // Check collapsible Verified by SPAPS pill
+    await page.getByTestId('verified-by-spaps-pill').click();
+    await expect(page.getByTestId('spaps-verification-details')).toContainText('public');
+
+    expect(wireLeaks).toEqual([]);
+  });
+
+  test('proves sandboxed iframe cannot access window.parent or localStorage', async ({ page }) => {
+    // Create a public test artifact that attempts to read window.parent.document and localStorage
+    const createRes = await fetch(`${appUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Sandbox Isolation Probe',
+        sourceTsx: SANDBOX_PROBE_TSX,
+        visibility: 'public',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ArtifactDetailResponse;
+
+    // Put a canary token in parent localStorage before opening the artifact
+    await page.goto(`${appUrl}/a/${created.artifact.slug}`);
+    await page.evaluate(() => {
+      window.localStorage.setItem('spaps_canary_secret', 'parent_only_value');
+    });
+    await page.reload();
+
+    const frame = page.frameLocator('[data-testid="artifact-sandbox-iframe"]');
+    await expect(frame.getByTestId('probe-parent')).toHaveText('PARENT_BLOCKED');
+    await expect(frame.getByTestId('probe-storage')).toHaveText('STORAGE_BLOCKED');
+  });
+
+  test('gates private /a/:slug behind SPAPS Gate, unlocks for invited user, and locks again after revoke or sign out', async ({
+    page,
+  }) => {
+    // Owner creates private artifact and invites externalEmail
+    const createRes = await fetch(`${appUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Client Scope Lock Demo',
+        sourceTsx: PRIVATE_CLIENT_TSX,
+        visibility: 'private',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ArtifactDetailResponse;
+    const slug = created.artifact.slug;
+    const artifactId = created.artifact.id;
+
+    const grantRes = await fetch(`${appUrl}/api/artifacts/${artifactId}/grants`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: externalEmail }),
+    });
+    expect(grantRes.status).toBe(201);
+    const grantPayload = (await grantRes.json()) as { grant: ArtifactGrant };
+
+    // 1. Anonymous visitor hits /a/:slug -> sees SPAPS Gate, zero artifact rendered
+    await page.goto(`${appUrl}/a/${slug}`);
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+    await expect(page.getByText('This artifact is protected by Sweet Potato (SPAPS).')).toBeVisible();
+    await expect(page.getByTestId('artifact-sandbox-iframe')).toHaveCount(0);
+
+    // 2. Visitor signs in via Password tab through mock SPAPS
+    await page.getByRole('button', { name: 'Password' }).click();
+    await page.locator('#spaps-pw-email').fill(externalEmail);
+    await page.locator('#spaps-pw-password').fill(externalPassword);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    // 3. Artifact unlocks live immediately inside the sandboxed iframe
+    const frame = page.frameLocator('[data-testid="artifact-sandbox-iframe"]');
+    await expect(frame.getByTestId('private-artifact-heading')).toHaveText(
+      'Confidential Client Artifact',
+    );
+    await frame.getByTestId('approve-scope-btn').click();
+    await expect(frame.getByTestId('approve-scope-btn')).toHaveText('Scope Approved');
+
+    // Verified by SPAPS pill shows explicit_invite + verified email
+    await page.getByTestId('verified-by-spaps-pill').click();
+    await expect(page.getByTestId('spaps-verification-details')).toContainText('explicit_invite');
+    await expect(page.getByTestId('spaps-verification-details')).toContainText(externalEmail);
+
+    // 4. Owner revokes the grant -> reloading immediately shows 403 Access Denied
+    const revokeRes = await fetch(
+      `${appUrl}/api/artifacts/${artifactId}/grants/${grantPayload.grant.id}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      },
+    );
+    expect(revokeRes.status).toBe(200);
+
+    await page.reload();
+    await expect(page.getByTestId('access-denied-screen')).toBeVisible();
+    await expect(page.getByTestId('denied-email')).toHaveText(externalEmail);
+    await expect(page.getByTestId('artifact-sandbox-iframe')).toHaveCount(0);
+
+    // 5. Clicking Switch account / Sign out clears session and returns to SPAPS Gate
+    await page.getByTestId('switch-account-button').click();
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+  });
+
+  test('magic-link callback scrubs token from URL immediately and unlocks protected artifact', async ({
+    page,
+  }) => {
+    const magicEmail = 'magic-guest@partner.example';
+
+    // Owner creates private artifact and invites brand-new external email (never registered!)
+    const createRes = await fetch(`${appUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Magic Link Private Demo',
+        sourceTsx: PRIVATE_CLIENT_TSX,
+        visibility: 'private',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ArtifactDetailResponse;
+
+    await fetch(`${appUrl}/api/artifacts/${created.artifact.id}/grants`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: magicEmail }),
+    });
+
+    await page.goto(`${appUrl}/a/${created.artifact.slug}`);
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+
+    // Request magic link
+    await page.locator('#spaps-magic-email').fill(magicEmail);
+    await page.getByRole('button', { name: 'Send magic link' }).click();
+    await expect(page.getByTestId('magic-link-sent')).toBeVisible();
+
+    const sent = mockSpaps.getLastMagicLink(magicEmail);
+    expect(sent?.token).toBeTruthy();
+
+    // Visit /auth/callback with token, type, state & next
+    const callbackUrl = new URL('/auth/callback', appUrl);
+    callbackUrl.searchParams.set('token', sent!.token);
+    callbackUrl.searchParams.set('type', 'magiclink');
+    callbackUrl.searchParams.set('state', sent!.state);
+    callbackUrl.searchParams.set('next', `/a/${created.artifact.slug}`);
+
+    await page.goto(callbackUrl.toString());
+
+    // Redirected to /a/:slug with token scrubbed from URL and artifact unlocked
+    await expect(page).toHaveURL(`${appUrl}/a/${created.artifact.slug}`);
+    expect(page.url()).not.toContain(sent!.token);
+
+    const frame = page.frameLocator('[data-testid="artifact-sandbox-iframe"]');
+    await expect(frame.getByTestId('private-artifact-heading')).toHaveText(
+      'Confidential Client Artifact',
+    );
+
+    // Sign out locks artifact back behind SPAPS Gate
+    await page.getByTestId('share-sign-out-button').click();
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+  });
+
+  test('hub 3-surface flow: MFA sign-in, Team rail, create artifact, live TS diagnostics, and Access popover', async ({
+    page,
+  }) => {
+    const mfaUserEmail = 'mfa-owner@acme.example';
+    const mfaPassword = 'MfaOwnerPassword123!';
+    mockSpaps.seedUser({
+      email: mfaUserEmail,
+      password: mfaPassword,
+      entitlements: ['team_member'],
+      mfaRequired: true,
+      totpCode: '654321',
+    });
+
+    await page.goto(`${appUrl}/`);
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+
+    // Sign in with password -> triggers TOTP MFA step
+    await page.getByRole('button', { name: 'Password' }).click();
+    await page.locator('#spaps-pw-email').fill(mfaUserEmail);
+    await page.locator('#spaps-pw-password').fill(mfaPassword);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(page.getByTestId('mfa-form')).toBeVisible();
+    await page.locator('#spaps-mfa-code').fill('654321');
+    await page.getByRole('button', { name: 'Verify code' }).click();
+
+    // Hub loads with Left Rail showing live Team pill and seeded Team artifacts
+    await expect(page.getByTestId('hub-layout')).toBeVisible();
+    await expect(page.getByTestId('rail-user-email')).toHaveText(mfaUserEmail);
+    await expect(page.getByTestId('rail-membership-pill')).toHaveText('Team');
+
+    // Create a new artifact from starter template
+    await page.getByTestId('new-artifact-button').click();
+    await expect(page.getByTestId('starter-template-menu')).toBeVisible();
+    await page.getByTestId('template-option-blank').click();
+
+    // Opens in Edit mode with live split-pane editor
+    await expect(page.getByTestId('tsx-code-editor')).toBeVisible();
+
+    // Inject disallowed import -> shows structured compile diagnostics
+    await page.getByTestId('tsx-code-editor').fill(`import fs from 'fs';\nexport default function Bad() { return <div />; }`);
+    await expect(page.getByTestId('compile-diagnostics')).toBeVisible();
+    await expect(page.getByTestId('compile-diagnostics')).toContainText('Disallowed import "fs"');
+
+    // Open Access popover -> toggle to Team, invite an external email, then revoke
+    await page.getByTestId('access-button').click();
+    await expect(page.getByTestId('access-popover')).toBeVisible();
+
+    await page.getByTestId('visibility-option-team').click();
+    await expect(page.getByTestId('visibility-badge')).toContainText('Team');
+
+    await page.getByTestId('invite-email-input').fill('reviewer@client.example');
+    await page.getByTestId('grant-access-button').click();
+    await expect(page.getByTestId('grants-list')).toContainText('reviewer@client.example');
+    await expect(page.getByTestId('grants-list')).toContainText('Pending first sign-in');
+
+    await page.getByTestId('revoke-grant-reviewer@client.example').click();
+    await expect(page.getByTestId('grants-list')).toHaveCount(0);
+  });
+});
