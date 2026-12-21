@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Local secrets and environment
+.env
+.env.local
+.env.*.local
+
+# Local SQLite database and runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Test and coverage artifacts
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Logs and OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
