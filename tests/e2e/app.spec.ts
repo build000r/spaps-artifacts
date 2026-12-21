@@ -104,6 +104,9 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
       publicSpapsPublishableKey: mockSpaps.browserPublishableKey,
       teamEntitlementKey: 'team_member',
       teamEmailDomains: [],
+      hostedBannerEnabled: true,
+      githubRepoUrl: 'https://github.com/build000r/spaps-artifacts',
+      creatorPriceId: 'price_e2e_creator_19',
       clientDistDir: path.resolve(process.cwd(), 'dist', 'client'),
     });
 
@@ -164,6 +167,11 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
 
     await page.goto(`${appUrl}/a/saas-roi-payback-modeler`);
 
+    await expect(page.getByTestId('hosted-oss-banner')).toBeVisible();
+    await expect(page.getByTestId('banner-github-link')).toHaveAttribute(
+      'href',
+      'https://github.com/build000r/spaps-artifacts',
+    );
     await expect(page.getByTestId('artifact-title')).toHaveText('SaaS ROI & Payback Modeler');
 
     // Verify sandbox attribute is strictly "allow-scripts" with NO allow-same-origin

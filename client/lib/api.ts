@@ -3,6 +3,7 @@ import type {
   ArtifactGrant,
   ArtifactListResponse,
   ArtifactVisibility,
+  CheckoutSessionResult,
   CompileDiagnostic,
   CompileResponse,
   MeResponse,
@@ -64,6 +65,13 @@ async function apiFetch<T>(
 
 export function fetchMe(token: string): Promise<MeResponse> {
   return apiFetch<MeResponse>('/api/me', { token });
+}
+
+export function startCreatorCheckout(token: string): Promise<CheckoutSessionResult> {
+  return apiFetch<CheckoutSessionResult>('/api/billing/checkout', {
+    method: 'POST',
+    token,
+  });
 }
 
 export function fetchArtifacts(token: string): Promise<ArtifactListResponse> {

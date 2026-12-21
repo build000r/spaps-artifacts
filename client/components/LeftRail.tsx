@@ -23,8 +23,10 @@ interface LeftRailProps {
   list: ArtifactListResponse;
   selectedSlug: string | null;
   creating: boolean;
+  upgrading?: boolean;
   onSelectSlug: (slug: string) => void;
   onCreateFromTemplate: (template: StarterTemplate) => Promise<void>;
+  onUpgrade?: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -43,8 +45,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   list,
   selectedSlug,
   creating,
+  upgrading = false,
   onSelectSlug,
   onCreateFromTemplate,
+  onUpgrade,
   onSignOut,
 }) => {
   const [templateMenuOpen, setTemplateMenuOpen] = useState<boolean>(false);
@@ -258,8 +262,44 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </section>
       </div>
 
-      {/* Footer: Signed-in email, live Team/Guest pill, Sign out */}
+      {/* Footer: Optional Free Demo / Creator Pass quota, signed-in email, live Team/Guest pill, Sign out */}
       <div className="border-t border-stone-200/80 px-3 py-2.5 bg-[#f0ede8] space-y-2">
+        {me.quota.billingEnabled && (
+          <div
+            className="rounded-lg border border-stone-200/90 bg-white px-2.5 py-2 space-y-1.5"
+            data-testid="rail-quota-box"
+          >
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-semibold text-stone-800">
+                {me.quota.plan === 'team'
+                  ? 'Team Plan'
+                  : me.quota.hasCreatorPass
+                    ? 'Creator Pass'
+                    : 'Free Demo'}
+              </span>
+              <span className="font-mono text-stone-500">
+                {me.quota.artifactsUsed}/{me.quota.maxArtifacts} apps
+              </span>
+            </div>
+            {!me.quota.hasCreatorPass && onUpgrade && (
+              <button
+                type="button"
+                disabled={upgrading}
+                onClick={() => void onUpgrade()}
+                data-testid="rail-upgrade-button"
+                className="w-full inline-flex items-center justify-center gap-1 rounded-md bg-stone-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-stone-800 disabled:opacity-60 cursor-pointer"
+              >
+                {upgrading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                <span>Unlock 25 apps · {me.quota.priceDisplay}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2">
           <span
             className="text-xs font-medium text-stone-800 truncate"

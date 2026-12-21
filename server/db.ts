@@ -140,6 +140,13 @@ export class ArtifactStore {
       CREATE INDEX IF NOT EXISTS idx_grants_artifact ON artifact_grants(artifact_id);
       CREATE INDEX IF NOT EXISTS idx_grants_email ON artifact_grants(grantee_email);
       CREATE INDEX IF NOT EXISTS idx_grants_user ON artifact_grants(grantee_user_id);
+
+      CREATE TABLE IF NOT EXISTS daily_compile_usage (
+        user_id TEXT NOT NULL,
+        day_utc TEXT NOT NULL,
+        compile_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, day_utc)
+      );
     `);
   }
 
@@ -504,6 +511,43 @@ export class ArtifactStore {
       .prepare('DELETE FROM artifact_grants WHERE id = ? AND artifact_id = ?')
       .run(grantId, artifactId);
     return info.changes > 0;
+  }
+
+  countOwnedArtifacts(userId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM artifacts WHERE owner_user_id = ?')
+      .get(userId) as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
+  countArtifactGrants(artifactId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM artifact_grants WHERE artifact_id = ?')
+      .get(artifactId) as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
+  getCompilesToday(userId: string): number {
+    const dayUtc = new Date().toISOString().slice(0, 10);
+    const row = this.db
+      .prepare('SELECT compile_count FROM daily_compile_usage WHERE user_id = ? AND day_utc = ?')
+      .get(userId, dayUtc) as { compile_count: number } | undefined;
+    return Number(row?.compile_count ?? 0);
+  }
+
+  incrementCompilesToday(userId: string): number {
+    const dayUtc = new Date().toISOString().slice(0, 10);
+    this.db
+      .prepare(
+        `
+        INSERT INTO daily_compile_usage (user_id, day_utc, compile_count)
+        VALUES (?, ?, 1)
+        ON CONFLICT(user_id, day_utc) DO UPDATE SET
+          compile_count = compile_count + 1
+      `,
+      )
+      .run(userId, dayUtc);
+    return this.getCompilesToday(userId);
   }
 
   close(): void {

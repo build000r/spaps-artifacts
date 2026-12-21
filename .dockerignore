@@ -1,0 +1,15 @@
+node_modules
+dist
+data
+.env
+.env.*
+.git
+.claude
+.codex
+.agents
+.skillbox
+test-results
+playwright-report
+coverage
+*.tsbuildinfo
+*.log

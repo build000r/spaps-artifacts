@@ -424,6 +424,31 @@ export class MockSpapsServer {
       return;
     }
 
+    // POST /api/stripe/checkout-sessions
+    if (req.method === 'POST' && parsed.pathname === '/api/stripe/checkout-sessions') {
+      const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader || '')?.[1];
+      const userId = bearer ? this.activeTokens.get(bearer) : undefined;
+      if (!userId) {
+        this.writeJson(res, 401, {
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+        });
+        return;
+      }
+      const body = await this.readJsonBody(req);
+      const sessionId = `cs_mock_${crypto.randomBytes(6).toString('hex')}`;
+      const successUrl = typeof body.success_url === 'string' ? body.success_url : '';
+      this.writeJson(res, 200, {
+        success: true,
+        data: {
+          id: sessionId,
+          status: 'open',
+          url: `https://checkout.stripe.example/pay/${sessionId}?return=${encodeURIComponent(successUrl)}`,
+        },
+      });
+      return;
+    }
+
     this.writeJson(res, 404, {
       success: false,
       error: { code: 'NOT_FOUND', message: `Mock SPAPS endpoint not found: ${parsed.pathname}` },

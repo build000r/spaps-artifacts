@@ -5,14 +5,18 @@ import type {
   ArtifactDetailResponse,
   ArtifactListResponse,
   ArtifactVisibility,
+  CreatorPlanTier,
+  CreatorQuotaSummary,
   HealthResponse,
   MeResponse,
+  PublicClientConfig,
   TeamAuthorGroup,
 } from '../shared/types.js';
 import type { AppConfig } from './config.js';
 import type { ArtifactStore } from './db.js';
 import { compileArtifactTsx } from './compiler.js';
 import {
+  createCreatorCheckoutSession,
   extractBearerToken,
   probeSpapsHealth,
   SpapsAuthFailure,
@@ -44,12 +48,12 @@ async function requireVerifiedSession(
   res: Response,
   config: AppConfig,
   store: ArtifactStore,
-): Promise<VerifiedSessionContext | null> {
+): Promise<{ session: VerifiedSessionContext; token: string } | null> {
   const token = extractBearerToken(req.headers.authorization);
   try {
     const session = await verifySessionWithSpaps(config, token);
     store.upsertUser(session.user);
-    return session;
+    return { session, token: token! };
   } catch (err) {
     sendAuthFailure(res, err);
     return null;
@@ -66,8 +70,84 @@ function toVerifiedViewer(session: VerifiedSessionContext) {
   };
 }
 
+function buildQuotaSummary(
+  config: AppConfig,
+  store: ArtifactStore,
+  session: VerifiedSessionContext,
+): CreatorQuotaSummary {
+  const billingEnabled = Boolean(config.creatorPriceId);
+  const artifactsUsed = store.countOwnedArtifacts(session.user.id);
+  const compilesToday = store.getCompilesToday(session.user.id);
+
+  let plan: CreatorPlanTier = 'self_hosted';
+  if (billingEnabled) {
+    if (session.isTeamMember) {
+      plan = 'team';
+    } else if (session.hasCreatorPass) {
+      plan = 'creator_pass';
+    } else {
+      plan = 'free_demo';
+    }
+  } else if (session.isTeamMember) {
+    plan = 'team';
+  }
+
+  const isFreeDemo = billingEnabled && !session.isTeamMember && !session.hasCreatorPass;
+
+  return {
+    plan,
+    billingEnabled,
+    hasCreatorPass: !isFreeDemo,
+    creatorEntitlementKey: config.creatorEntitlementKey,
+    priceDisplay: config.creatorPriceDisplay,
+    artifactsUsed,
+    maxArtifacts: isFreeDemo ? config.freeDemoMaxArtifacts : config.creatorMaxArtifacts,
+    maxGrantsPerArtifact: isFreeDemo ? config.freeDemoMaxGrants : config.creatorMaxGrants,
+    compilesToday,
+    maxCompilesPerDay: isFreeDemo
+      ? config.freeDemoMaxCompilesPerDay
+      : config.creatorMaxCompilesPerDay,
+  };
+}
+
 export function createApiRouter(config: AppConfig, store: ArtifactStore): Router {
   const router = Router();
+  const compileBurstWindow = new Map<string, number[]>();
+
+  function checkAndRecordCompileQuota(
+    session: VerifiedSessionContext,
+    res: Response,
+  ): boolean {
+    const now = Date.now();
+    const recent = (compileBurstWindow.get(session.user.id) ?? []).filter(
+      (ts) => now - ts < 60_000,
+    );
+    if (recent.length >= config.compileBurstPerMinute) {
+      res.status(429).json({
+        error: `Compile rate limit reached (${config.compileBurstPerMinute} per minute). Please pause a few seconds and try again.`,
+        code: 'COMPILE_BURST_LIMIT',
+      });
+      return false;
+    }
+
+    const quota = buildQuotaSummary(config, store, session);
+    if (quota.compilesToday >= quota.maxCompilesPerDay) {
+      const canUpgrade = quota.billingEnabled && !quota.hasCreatorPass;
+      res.status(429).json({
+        error: canUpgrade
+          ? `Free Demo daily compile limit reached (${quota.maxCompilesPerDay}/day). Upgrade to the Creator Pass (${quota.priceDisplay}) for ${config.creatorMaxCompilesPerDay} compiles/day.`
+          : `Daily compile limit reached (${quota.maxCompilesPerDay}/day). Resets at 00:00 UTC.`,
+        code: 'COMPILE_LIMIT_REACHED',
+        upgradeAvailable: canUpgrade,
+      });
+      return false;
+    }
+
+    recent.push(now);
+    compileBurstWindow.set(session.user.id, recent);
+    store.incrementCompilesToday(session.user.id);
+    return true;
+  }
 
   // App health + optional SPAPS reachability check (probing GET ${SPAPS_API_URL}/health)
   router.get('/health', async (req: Request, res: Response) => {
@@ -88,30 +168,65 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Public, browser-safe client config (publishable key ONLY; never reads SPAPS_API_KEY)
   router.get('/config', (_req: Request, res: Response) => {
-    res.status(200).json({
+    const payload: PublicClientConfig = {
       apiUrl: config.publicSpapsApiUrl,
       publishableKey: config.publicSpapsPublishableKey,
-    });
-  });
-
-  // Live SPAPS identity & team entitlement check
-  router.get('/me', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
-
-    const payload: MeResponse = {
-      user: session.user,
-      isTeamMember: session.isTeamMember,
-      teamReason: session.teamReason,
-      entitlementKey: config.teamEntitlementKey,
+      hostedBannerEnabled: config.hostedBannerEnabled,
+      githubRepoUrl: config.githubRepoUrl,
+      creatorBillingEnabled: Boolean(config.creatorPriceId),
+      creatorPriceDisplay: config.creatorPriceDisplay,
     };
     res.status(200).json(payload);
   });
 
+  // Live SPAPS identity, team entitlement, and Creator Pass quota summary
+  router.get('/me', async (req: Request, res: Response) => {
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+
+    const payload: MeResponse = {
+      user: auth.session.user,
+      isTeamMember: auth.session.isTeamMember,
+      teamReason: auth.session.teamReason,
+      entitlementKey: config.teamEntitlementKey,
+      quota: buildQuotaSummary(config, store, auth.session),
+    };
+    res.status(200).json(payload);
+  });
+
+  // Create hosted SPAPS Stripe one-time checkout session for the Creator Pass
+  router.post('/billing/checkout', async (req: Request, res: Response) => {
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+
+    if (!config.creatorPriceId) {
+      res.status(400).json({ error: 'Hosted Creator Pass billing is not enabled on this instance.' });
+      return;
+    }
+
+    if (auth.session.isTeamMember || auth.session.hasCreatorPass) {
+      res.status(400).json({ error: 'Your account already has Creator Pass access.' });
+      return;
+    }
+
+    const host = req.get('host') || `localhost:${config.port}`;
+    const appBaseUrl = config.publicAppUrl || `${req.protocol}://${host}`;
+
+    try {
+      const checkout = await createCreatorCheckoutSession(config, auth.token, appBaseUrl);
+      res.status(200).json(checkout);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to start Stripe checkout right now.';
+      res.status(502).json({ error: message });
+    }
+  });
+
   // List artifacts strictly filtered by server-side access rules (never returns source/compiled bundles)
   router.get('/artifacts', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+    const { session } = auth;
 
     const mine = store.listMine(session.user.id);
     const sharedWithMe = store.listSharedWithUser(session.user.id, session.user.email);
@@ -146,8 +261,10 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Live preview compilation endpoint
   router.post('/artifacts/compile', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+
+    if (!checkAndRecordCompileQuota(auth.session, res)) return;
 
     const sourceTsx = typeof req.body?.sourceTsx === 'string' ? req.body.sourceTsx : '';
     const result = await compileArtifactTsx(sourceTsx);
@@ -156,8 +273,22 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Create artifact owned by verified SPAPS user
   router.post('/artifacts', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+    const { session } = auth;
+
+    const quota = buildQuotaSummary(config, store, session);
+    if (quota.artifactsUsed >= quota.maxArtifacts) {
+      const canUpgrade = quota.billingEnabled && !quota.hasCreatorPass;
+      res.status(canUpgrade ? 402 : 403).json({
+        error: canUpgrade
+          ? `Free Demo includes ${quota.maxArtifacts} hosted artifact. Upgrade to the Creator Pass (${quota.priceDisplay}) for up to ${config.creatorMaxArtifacts} artifacts.`
+          : `Artifact limit reached (${quota.maxArtifacts} max). Delete an existing artifact to create a new one.`,
+        code: 'ARTIFACT_LIMIT_REACHED',
+        upgradeAvailable: canUpgrade,
+      });
+      return;
+    }
 
     const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const sourceTsx = typeof req.body?.sourceTsx === 'string' ? req.body.sourceTsx : '';
@@ -172,6 +303,8 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       res.status(400).json({ error: 'Visibility must be private, team, or public.' });
       return;
     }
+
+    if (!checkAndRecordCompileQuota(session, res)) return;
 
     const compiled = await compileArtifactTsx(sourceTsx);
     if (!compiled.ok) {
@@ -293,8 +426,9 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Update artifact (owner only)
   router.put('/artifacts/:id', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+    const { session } = auth;
 
     const id = String(req.params.id || '');
     const existing = store.getArtifactById(id);
@@ -334,6 +468,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
     }
 
     if (req.body?.sourceTsx !== undefined) {
+      if (!checkAndRecordCompileQuota(session, res)) return;
       const sourceTsx = typeof req.body.sourceTsx === 'string' ? req.body.sourceTsx : '';
       const compiled = await compileArtifactTsx(sourceTsx);
       if (!compiled.ok) {
@@ -366,8 +501,8 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Delete artifact (owner only)
   router.delete('/artifacts/:id', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
 
     const id = String(req.params.id || '');
     const existing = store.getArtifactById(id);
@@ -376,7 +511,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       return;
     }
 
-    if (existing.ownerUserId !== session.user.id) {
+    if (existing.ownerUserId !== auth.session.user.id) {
       res.status(403).json({ error: 'Only the artifact owner can delete this artifact.' });
       return;
     }
@@ -387,8 +522,9 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Grant access to an internal or external email (owner only)
   router.post('/artifacts/:id/grants', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+    const { session } = auth;
 
     const id = String(req.params.id || '');
     const existing = store.getArtifactById(id);
@@ -413,6 +549,23 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       return;
     }
 
+    const currentGrants = store.listGrants(id);
+    const alreadyInvited = currentGrants.some((g) => g.granteeEmail === email);
+    if (!alreadyInvited) {
+      const quota = buildQuotaSummary(config, store, session);
+      if (currentGrants.length >= quota.maxGrantsPerArtifact) {
+        const canUpgrade = quota.billingEnabled && !quota.hasCreatorPass;
+        res.status(canUpgrade ? 402 : 403).json({
+          error: canUpgrade
+            ? `Free Demo allows up to ${quota.maxGrantsPerArtifact} invited emails per artifact. Upgrade to the Creator Pass (${quota.priceDisplay}) for up to ${config.creatorMaxGrants} invites.`
+            : `Maximum invited emails reached (${quota.maxGrantsPerArtifact}) for this artifact.`,
+          code: 'GRANT_LIMIT_REACHED',
+          upgradeAvailable: canUpgrade,
+        });
+        return;
+      }
+    }
+
     const grant = store.addGrant(id, email, session.user.id);
     const grants = store.listGrants(id);
     res.status(201).json({ grant, grants });
@@ -420,8 +573,8 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Immediately revoke an access grant (owner only)
   router.delete('/artifacts/:id/grants/:grantId', async (req: Request, res: Response) => {
-    const session = await requireVerifiedSession(req, res, config, store);
-    if (!session) return;
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
 
     const id = String(req.params.id || '');
     const grantId = String(req.params.grantId || '');
@@ -431,7 +584,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       return;
     }
 
-    if (existing.ownerUserId !== session.user.id) {
+    if (existing.ownerUserId !== auth.session.user.id) {
       res.status(403).json({ error: 'Only the artifact owner can revoke access grants.' });
       return;
     }

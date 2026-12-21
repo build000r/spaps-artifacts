@@ -20,6 +20,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<Cre
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '512kb' }));
 
   app.use('/api', createApiRouter(config, store));

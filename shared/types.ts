@@ -8,6 +8,8 @@ export type AccessReason =
 
 export type TeamReason = 'spaps_entitlement' | 'email_domain' | 'none';
 
+export type CreatorPlanTier = 'self_hosted' | 'free_demo' | 'creator_pass' | 'team';
+
 export interface VerifiedUser {
   id: string;
   email: string;
@@ -15,11 +17,39 @@ export interface VerifiedUser {
   role?: string;
 }
 
+export interface CreatorQuotaSummary {
+  plan: CreatorPlanTier;
+  billingEnabled: boolean;
+  hasCreatorPass: boolean;
+  creatorEntitlementKey: string;
+  priceDisplay: string;
+  artifactsUsed: number;
+  maxArtifacts: number;
+  maxGrantsPerArtifact: number;
+  compilesToday: number;
+  maxCompilesPerDay: number;
+}
+
 export interface MeResponse {
   user: VerifiedUser;
   isTeamMember: boolean;
   teamReason: TeamReason;
   entitlementKey: string;
+  quota: CreatorQuotaSummary;
+}
+
+export interface PublicClientConfig {
+  apiUrl: string;
+  publishableKey: string;
+  hostedBannerEnabled: boolean;
+  githubRepoUrl: string;
+  creatorBillingEnabled: boolean;
+  creatorPriceDisplay: string;
+}
+
+export interface CheckoutSessionResult {
+  url: string;
+  sessionId: string;
 }
 
 export interface ArtifactGrant {

@@ -481,4 +481,175 @@ describe('SPAPS Artifacts Server & Compiler Integration Suite', () => {
       }
     });
   });
+
+  describe('Hosted Creator Pass ($19 one-time), Free Demo Caps & Abuse Limits', () => {
+    let billedApp: CreatedApp;
+    let billedServer: http.Server;
+    let billedBaseUrl = '';
+    let billedDataDir = '';
+
+    beforeAll(async () => {
+      billedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spaps-artifacts-billed-'));
+      billedApp = await createApp({
+        dataDir: billedDataDir,
+        spapsApiUrl: mockSpaps.url,
+        spapsApiKey: mockSpaps.serverSecretKey,
+        publicSpapsApiUrl: mockSpaps.url,
+        publicSpapsPublishableKey: mockSpaps.browserPublishableKey,
+        publicAppUrl: 'https://artifacts.sweetpotato.dev',
+        hostedBannerEnabled: true,
+        creatorPriceId: 'price_mock_creator_19',
+        creatorEntitlementKey: 'artifacts_creator',
+        freeDemoMaxArtifacts: 1,
+        freeDemoMaxGrants: 2,
+        freeDemoMaxCompilesPerDay: 20,
+        creatorMaxArtifacts: 25,
+        creatorMaxGrants: 25,
+        compileBurstPerMinute: 4,
+      });
+
+      billedServer = http.createServer(billedApp.app);
+      await new Promise<void>((resolve) => {
+        billedServer.listen(0, '127.0.0.1', () => resolve());
+      });
+      const addr = billedServer.address() as AddressInfo;
+      billedBaseUrl = `http://127.0.0.1:${addr.port}`;
+    });
+
+    afterAll(async () => {
+      if (billedServer?.listening) {
+        await new Promise<void>((resolve) => billedServer.close(() => resolve()));
+      }
+      billedApp?.close();
+      if (billedDataDir) {
+        fs.rmSync(billedDataDir, { recursive: true, force: true });
+      }
+    });
+
+    async function billedApi(
+      route: string,
+      opts: { method?: string; token?: string; body?: unknown } = {},
+    ): Promise<{ status: number; json: Record<string, unknown> }> {
+      const headers: Record<string, string> = {};
+      if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+      if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(`${billedBaseUrl}${route}`, {
+        method: opts.method ?? 'GET',
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return { status: res.status, json };
+    }
+
+    it('allows 1 Free Demo artifact, blocks the 2nd with 402 + checkout URL, and unlocks after artifacts_creator entitlement', async () => {
+      const freeUser = mockSpaps.seedUser({
+        email: 'creator-demo@example.com',
+        entitlements: [],
+      });
+
+      // Public config advertises hosted banner + Creator billing cleanly without leaking secrets
+      const cfg = await billedApi('/api/config');
+      expect(cfg.status).toBe(200);
+      expect(cfg.json.hostedBannerEnabled).toBe(true);
+      expect(cfg.json.creatorBillingEnabled).toBe(true);
+
+      // /api/me reports free_demo quota
+      const meBefore = await billedApi('/api/me', { token: freeUser.token });
+      expect(meBefore.status).toBe(200);
+      expect((meBefore.json as unknown as MeResponse).quota.plan).toBe('free_demo');
+      expect((meBefore.json as unknown as MeResponse).quota.maxArtifacts).toBe(1);
+
+      // 1st artifact succeeds under Free Demo
+      const first = await billedApi('/api/artifacts', {
+        method: 'POST',
+        token: freeUser.token,
+        body: { title: 'Free Demo App 1', sourceTsx: VALID_TSX, visibility: 'private' },
+      });
+      expect(first.status).toBe(201);
+      const firstId = (first.json as unknown as ArtifactDetailResponse).artifact.id;
+
+      // 2nd artifact hits 402 ARTIFACT_LIMIT_REACHED with upgradeAvailable=true
+      const second = await billedApi('/api/artifacts', {
+        method: 'POST',
+        token: freeUser.token,
+        body: { title: 'Free Demo App 2', sourceTsx: VALID_TSX, visibility: 'private' },
+      });
+      expect(second.status).toBe(402);
+      expect(second.json.code).toBe('ARTIFACT_LIMIT_REACHED');
+      expect(second.json.upgradeAvailable).toBe(true);
+
+      // Grant limit on Free Demo (max 2) blocks 3rd invite with 402
+      expect(
+        (
+          await billedApi(`/api/artifacts/${firstId}/grants`, {
+            method: 'POST',
+            token: freeUser.token,
+            body: { email: 'one@example.com' },
+          })
+        ).status,
+      ).toBe(201);
+      expect(
+        (
+          await billedApi(`/api/artifacts/${firstId}/grants`, {
+            method: 'POST',
+            token: freeUser.token,
+            body: { email: 'two@example.com' },
+          })
+        ).status,
+      ).toBe(201);
+      const thirdGrant = await billedApi(`/api/artifacts/${firstId}/grants`, {
+        method: 'POST',
+        token: freeUser.token,
+        body: { email: 'three@example.com' },
+      });
+      expect(thirdGrant.status).toBe(402);
+      expect(thirdGrant.json.code).toBe('GRANT_LIMIT_REACHED');
+
+      // Checkout endpoint creates one-time Stripe session through SPAPS
+      const checkout = await billedApi('/api/billing/checkout', {
+        method: 'POST',
+        token: freeUser.token,
+      });
+      expect(checkout.status).toBe(200);
+      expect(String(checkout.json.url)).toContain('checkout.stripe.example');
+
+      // Grant artifacts_creator entitlement in SPAPS -> immediately unlocks 2nd artifact!
+      mockSpaps.setEntitlement(freeUser.user.id, 'artifacts_creator', true);
+      const meAfter = await billedApi('/api/me', { token: freeUser.token });
+      expect((meAfter.json as unknown as MeResponse).quota.plan).toBe('creator_pass');
+      expect((meAfter.json as unknown as MeResponse).quota.maxArtifacts).toBe(25);
+
+      const secondAfterPay = await billedApi('/api/artifacts', {
+        method: 'POST',
+        token: freeUser.token,
+        body: { title: 'Paid Creator App 2', sourceTsx: VALID_TSX, visibility: 'private' },
+      });
+      expect(secondAfterPay.status).toBe(201);
+    });
+
+    it('enforces per-minute compile burst protection (429) to prevent CPU abuse', async () => {
+      const burstUser = mockSpaps.seedUser({
+        email: 'burst-tester@example.com',
+        entitlements: ['artifacts_creator'],
+      });
+
+      for (let i = 0; i < 4; i += 1) {
+        const res = await billedApi('/api/artifacts/compile', {
+          method: 'POST',
+          token: burstUser.token,
+          body: { sourceTsx: VALID_TSX },
+        });
+        expect(res.status).toBe(200);
+      }
+
+      const fifth = await billedApi('/api/artifacts/compile', {
+        method: 'POST',
+        token: burstUser.token,
+        body: { sourceTsx: VALID_TSX },
+      });
+      expect(fifth.status).toBe(429);
+      expect(fifth.json.code).toBe('COMPILE_BURST_LIMIT');
+    });
+  });
 });

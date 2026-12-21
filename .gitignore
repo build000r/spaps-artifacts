@@ -28,3 +28,9 @@ blob-report/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Local agent skill links and runtime state
+.claude/
+.codex/
+.agents/
+.skillbox/

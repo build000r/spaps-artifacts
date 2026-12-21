@@ -1,6 +1,6 @@
 import { createServerClient, SPAPSSDKError } from 'spaps-sdk';
 import type { SPAPSClient } from 'spaps-sdk';
-import type { TeamReason, VerifiedUser } from '../shared/types.js';
+import type { CheckoutSessionResult, TeamReason, VerifiedUser } from '../shared/types.js';
 import type { AppConfig } from './config.js';
 
 export class SpapsAuthFailure extends Error {
@@ -17,6 +17,7 @@ export interface VerifiedSessionContext {
   user: VerifiedUser;
   isTeamMember: boolean;
   teamReason: TeamReason;
+  hasCreatorPass: boolean;
 }
 
 export function extractBearerToken(authorizationHeader: string | undefined): string | null {
@@ -64,8 +65,8 @@ export function createPerRequestSpapsClient(config: AppConfig, accessToken: stri
 }
 
 /**
- * Verify a bearer token live against SPAPS and check team membership via
- * live SPAPS entitlement (always passing verified user.id with secret key).
+ * Verify a bearer token live against SPAPS and check team + creator entitlements
+ * (always passing verified user.id with secret key).
  *
  * Fail closed:
  * - 401 ONLY when token is missing/malformed or SPAPS explicitly returns 401.
@@ -109,13 +110,13 @@ export async function verifySessionWithSpaps(
   };
 
   // Live team entitlement check — ALWAYS pass verified user.id from bearer token
-  let entitled = false;
+  let teamEntitled = false;
   try {
     const entitlementResult = await client.entitlements.check(
       config.teamEntitlementKey,
       user.id,
     );
-    entitled = Boolean(entitlementResult?.entitled);
+    teamEntitled = Boolean(entitlementResult?.entitled);
   } catch (err) {
     const status = getHttpStatusFromError(err);
     if (status === 401) {
@@ -124,27 +125,65 @@ export async function verifySessionWithSpaps(
     throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
   }
 
-  if (entitled) {
-    return {
-      user,
-      isTeamMember: true,
-      teamReason: 'spaps_entitlement',
-    };
-  }
-
   const emailDomain = email.split('@')[1] ?? '';
-  if (emailDomain && config.teamEmailDomains.includes(emailDomain)) {
-    return {
-      user,
-      isTeamMember: true,
-      teamReason: 'email_domain',
-    };
+  const isTeamMember =
+    teamEntitled || (Boolean(emailDomain) && config.teamEmailDomains.includes(emailDomain));
+  const teamReason: TeamReason = teamEntitled
+    ? 'spaps_entitlement'
+    : isTeamMember
+      ? 'email_domain'
+      : 'none';
+
+  // Live Creator Pass entitlement check when hosted Creator Pass billing is enabled
+  let hasCreatorPass = isTeamMember;
+  if (!hasCreatorPass && config.creatorPriceId) {
+    try {
+      const creatorResult = await client.entitlements.check(
+        config.creatorEntitlementKey,
+        user.id,
+      );
+      hasCreatorPass = Boolean(creatorResult?.entitled);
+    } catch (err) {
+      const status = getHttpStatusFromError(err);
+      if (status === 401) {
+        throw new SpapsAuthFailure(401, 'Session expired during entitlement check');
+      }
+      throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
+    }
   }
 
   return {
     user,
-    isTeamMember: false,
-    teamReason: 'none',
+    isTeamMember,
+    teamReason,
+    hasCreatorPass,
+  };
+}
+
+export async function createCreatorCheckoutSession(
+  config: AppConfig,
+  accessToken: string,
+  appBaseUrl: string,
+): Promise<CheckoutSessionResult> {
+  if (!config.creatorPriceId) {
+    throw new Error('Creator Pass billing is not enabled on this server.');
+  }
+  const client = createPerRequestSpapsClient(config, accessToken);
+  const cleanOrigin = appBaseUrl.replace(/\/+$/, '');
+  const session = await client.payments.createPaymentCheckout({
+    price_id: config.creatorPriceId,
+    quantity: 1,
+    success_url: `${cleanOrigin}/?checkout=success`,
+    cancel_url: `${cleanOrigin}/?checkout=cancelled`,
+  });
+
+  if (!session?.url || !session?.id) {
+    throw new Error('SPAPS checkout did not return a valid Stripe checkout URL.');
+  }
+
+  return {
+    url: session.url,
+    sessionId: session.id,
   };
 }
 

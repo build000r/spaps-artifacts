@@ -1,14 +1,12 @@
 import { createBrowserClient, isPasskeySupported } from 'spaps-sdk';
 import type { SPAPSClient } from 'spaps-sdk';
+import type { PublicClientConfig } from '../../shared/types.js';
 
 const ACCESS_TOKEN_STORAGE_KEY = 'spaps_artifacts_access_token';
 const REFRESH_TOKEN_STORAGE_KEY = 'spaps_artifacts_refresh_token';
 const NEXT_PATH_STORAGE_KEY = 'spaps_artifacts_next_path';
 
-export interface BrowserSpapsConfig {
-  apiUrl: string;
-  publishableKey: string;
-}
+export type BrowserSpapsConfig = PublicClientConfig;
 
 let cachedClient: SPAPSClient | null = null;
 let cachedConfig: BrowserSpapsConfig | null = null;
@@ -81,29 +79,37 @@ export async function resolveBrowserSpapsConfig(): Promise<BrowserSpapsConfig> {
   const envPublishableKey = (import.meta.env.VITE_SPAPS_PUBLISHABLE_KEY || '').trim();
 
   // Check server's browser-safe public config so a single production build can target
-  // different SPAPS endpoints/keys at runtime (publishable spaps_pub_ key only).
-  let runtimeApiUrl = '';
-  let runtimePublishableKey = '';
+  // different SPAPS endpoints/keys and hosted banner flags at runtime (publishable key only).
+  let runtime: Partial<PublicClientConfig> = {};
   try {
     const res = await fetch('/api/config', { cache: 'no-store' });
     if (res.ok) {
-      const data = (await res.json()) as { apiUrl?: string; publishableKey?: string };
-      runtimeApiUrl = (data.apiUrl || '').trim();
-      runtimePublishableKey = (data.publishableKey || '').trim();
+      runtime = (await res.json()) as Partial<PublicClientConfig>;
     }
   } catch {
     // Fall back to Vite env vars
   }
 
-  const apiUrl = (runtimeApiUrl || envApiUrl || 'https://api.sweetpotato.dev').replace(/\/+$/, '');
-  const publishableKey =
-    runtimePublishableKey.startsWith('spaps_pub_')
-      ? runtimePublishableKey
-      : envPublishableKey.startsWith('spaps_pub_')
-        ? envPublishableKey
-        : '';
+  const runtimeApiUrl = (runtime.apiUrl || '').trim();
+  const runtimePublishableKey = (runtime.publishableKey || '').trim();
 
-  cachedConfig = { apiUrl, publishableKey };
+  const apiUrl = (runtimeApiUrl || envApiUrl || 'https://api.sweetpotato.dev').replace(/\/+$/, '');
+  const publishableKey = runtimePublishableKey.startsWith('spaps_pub_')
+    ? runtimePublishableKey
+    : envPublishableKey.startsWith('spaps_pub_')
+      ? envPublishableKey
+      : '';
+
+  cachedConfig = {
+    apiUrl,
+    publishableKey,
+    hostedBannerEnabled: Boolean(runtime.hostedBannerEnabled),
+    githubRepoUrl:
+      (runtime.githubRepoUrl || '').trim() || 'https://github.com/build000r/spaps-artifacts',
+    creatorBillingEnabled: Boolean(runtime.creatorBillingEnabled),
+    creatorPriceDisplay:
+      (runtime.creatorPriceDisplay || '').trim() || '$19 one-time (1 year)',
+  };
   return cachedConfig;
 }
 
