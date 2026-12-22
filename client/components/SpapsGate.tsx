@@ -28,6 +28,7 @@ interface SpapsGateProps {
   initialMfaChallenge?: MfaChallengeState | null;
   onAuthenticated: (accessToken: string, refreshToken?: string | null) => Promise<void>;
   footerSlot?: React.ReactNode;
+  embedded?: boolean;
 }
 
 function isMethodReady(method: AuthMethodAvailability): boolean {
@@ -50,6 +51,7 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
   initialMfaChallenge = null,
   onAuthenticated,
   footerSlot,
+  embedded = false,
 }) => {
   const [methodsLoading, setMethodsLoading] = useState<boolean>(true);
   const [methodsError, setMethodsError] = useState<string | null>(null);
@@ -232,8 +234,16 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
 
   if (!client) {
     return (
-      <div className="min-h-screen bg-[#faf9f7] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-7 shadow-xs space-y-4">
+      <div
+        className={
+          embedded
+            ? 'w-full'
+            : 'min-h-screen bg-[#faf9f7] flex items-center justify-center p-6'
+        }
+      >
+        <div
+          className={`w-full ${embedded ? '' : 'max-w-md'} rounded-2xl border border-stone-200 bg-white p-7 shadow-xs space-y-4`}
+        >
           <div className="inline-flex items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-stone-700">
             <ShieldCheck className="w-3.5 h-3.5" />
             Sweet Potato (SPAPS) Setup Required
@@ -256,8 +266,17 @@ export const SpapsGate: React.FC<SpapsGateProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#faf9f7] flex items-center justify-center p-6" data-testid="spaps-gate">
-      <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-7 shadow-xs space-y-6">
+    <div
+      className={
+        embedded
+          ? 'w-full'
+          : 'min-h-screen bg-[#faf9f7] flex items-center justify-center p-6'
+      }
+      data-testid="spaps-gate"
+    >
+      <div
+        className={`w-full ${embedded ? '' : 'max-w-md'} rounded-2xl border border-stone-200 bg-white p-7 shadow-xs space-y-6`}
+      >
         <div className="space-y-2.5">
           <div className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700">
             <Lock className="w-3 h-3" />

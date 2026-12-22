@@ -233,7 +233,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
     const teamByAuthor: TeamAuthorGroup[] = [];
     if (session.isTeamMember) {
-      const teamArtifacts = store.listTeamVisibleForMember(session.user.id, session.user.email);
+      const teamArtifacts = store.listTeamVisibleForMember(session.user.id);
       const grouped = new Map<string, TeamAuthorGroup>();
       for (const item of teamArtifacts) {
         let group = grouped.get(item.ownerUserId);

@@ -4,7 +4,8 @@ An open-source (MIT), Claude-Artifacts-style interactive TypeScript artifact hub
 
 Write React + TypeScript (`.tsx`) artifacts, compile and render them offline inside a strictly isolated `<iframe sandbox="allow-scripts">`, and control access in real time (`Private`, `Team`, `Public`, or explicit internal/external email invites) with server-enforced SPAPS verification on every request.
 
-- **Hosted instance:** [https://artifacts.sweetpotato.dev](https://artifacts.sweetpotato.dev) — free to view & try a 1-artifact Free Demo, or unlock up to 25 hosted artifacts with a **$19 one-time (1-year) Creator Pass** powered by SPAPS Stripe Checkout.
+- **Hosted instance:** [https://artifacts.sweetpotato.dev](https://artifacts.sweetpotato.dev) — view the interactive Hub walkthrough, try a 1-artifact Free Demo, or unlock up to 25 hosted artifacts with a **$19 one-time (1-year) Creator Pass** powered by SPAPS Stripe Checkout.
+- **Coding Agent Skill:** Copy [`SKILL.md`](./SKILL.md) (or fetch [`https://artifacts.sweetpotato.dev/skill.md`](https://artifacts.sweetpotato.dev/skill.md)) into Claude Code, Codex, Cursor, or ChatGPT so generated `.tsx` artifacts obey the offline sandbox allowlist, skip fake login walls, and compile on the first paste.
 - **Self-host (MIT):** Clone this repository and run it with your own SPAPS keys—hosted banner and paywall flags are off by default.
 
 > **Build provenance:** This repository was generated from the exact one-shot specification preserved in [`PROMPT.md`](./PROMPT.md).

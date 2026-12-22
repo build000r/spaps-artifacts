@@ -394,13 +394,15 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
     await expect(page.getByTestId('rail-user-email')).toHaveText(mfaUserEmail);
     await expect(page.getByTestId('rail-membership-pill')).toHaveText('Team');
 
-    // Create a new artifact from starter template
+    // Create a new artifact from starter template (and verify AI Agent Skill button is in menu)
     await page.getByTestId('new-artifact-button').click();
     await expect(page.getByTestId('starter-template-menu')).toBeVisible();
+    await expect(page.getByTestId('rail-copy-skill-button')).toBeVisible();
     await page.getByTestId('template-option-blank').click();
 
-    // Opens in Edit mode with live split-pane editor
+    // Opens in Edit mode with live split-pane editor + Agent Skill copy button
     await expect(page.getByTestId('tsx-code-editor')).toBeVisible();
+    await expect(page.getByTestId('editor-copy-skill-button')).toBeVisible();
 
     // Inject disallowed import -> shows structured compile diagnostics
     await page.getByTestId('tsx-code-editor').fill(`import fs from 'fs';\nexport default function Bad() { return <div />; }`);
@@ -442,5 +444,47 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
     } finally {
       mockSpaps.requireEmailConfirmationOnRegister = false;
     }
+  });
+
+  test('renders public Hub walkthrough screenshots and copy-paste agent skill on /', async ({
+    page,
+  }) => {
+    await page.goto(`${appUrl}/`);
+
+    await expect(page.getByTestId('public-showcase')).toBeVisible();
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+    await expect(page.getByTestId('walkthrough-showcase')).toBeVisible();
+    await expect(page.getByTestId('agent-skill-card')).toBeVisible();
+
+    // Verify all 3 walkthrough screenshots switch cleanly and load with non-zero dimensions
+    const tabs: Array<{ id: 'hub' | 'access' | 'editor'; expectedSrc: string }> = [
+      { id: 'hub', expectedSrc: '/walkthrough/01-hub-list.png' },
+      { id: 'access', expectedSrc: '/walkthrough/02-flip-public-access.png' },
+      { id: 'editor', expectedSrc: '/walkthrough/03-edit-live-compile.png' },
+    ];
+
+    for (const tab of tabs) {
+      await page.getByTestId(`walkthrough-tab-${tab.id}`).click();
+      const img = page.getByTestId('walkthrough-image');
+      await expect(img).toHaveAttribute('src', tab.expectedSrc);
+      await expect
+        .poll(async () => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+        .toBe(true);
+    }
+
+    // Verify starter prompt, full SKILL.md, CLI install tabs, and raw /skill.md endpoint
+    await expect(page.getByTestId('agent-skill-preview')).toContainText(
+      'Build a single-file interactive TypeScript React (.tsx) artifact',
+    );
+    await page.getByTestId('skill-tab-skill').click();
+    await expect(page.getByTestId('agent-skill-preview')).toContainText('spaps-artifacts-builder');
+    await page.getByTestId('skill-tab-cli').click();
+    await expect(page.getByTestId('agent-skill-preview')).toContainText(
+      'curl -fsSL https://artifacts.sweetpotato.dev/skill.md',
+    );
+
+    const skillRes = await page.request.get(`${appUrl}/skill.md`);
+    expect(skillRes.status()).toBe(200);
+    expect(await skillRes.text()).toContain('name: spaps-artifacts-builder');
   });
 });

@@ -25,6 +25,7 @@ import {
 import { ArtifactSandbox } from './ArtifactSandbox.js';
 import { AccessPopover } from './AccessPopover.js';
 import { compilePreview, extractDiagnostics } from '../lib/api.js';
+import { ARTIFACT_AGENT_SKILL_MD } from '../../shared/agent-skill.js';
 
 interface ArtifactPaneProps {
   detail: ArtifactDetailResponse;
@@ -74,6 +75,7 @@ export const ArtifactPane: React.FC<ArtifactPaneProps> = ({
   const [accessOpen, setAccessOpen] = useState<boolean>(false);
   const [spapsPillOpen, setSpapsPillOpen] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [copiedSkill, setCopiedSkill] = useState<boolean>(false);
 
   // Editor state
   const [draftTitle, setDraftTitle] = useState<string>(artifact.title);
@@ -164,6 +166,16 @@ export const ArtifactPane: React.FC<ArtifactPaneProps> = ({
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleCopyAgentSkill = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(ARTIFACT_AGENT_SKILL_MD);
+      setCopiedSkill(true);
+      window.setTimeout(() => setCopiedSkill(false), 1800);
     } catch {
       // Ignore clipboard failure
     }
@@ -406,6 +418,22 @@ export const ArtifactPane: React.FC<ArtifactPaneProps> = ({
                 {saveMessage && (
                   <span className="text-[11px] font-medium text-emerald-700">{saveMessage}</span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAgentSkill()}
+                  data-testid="editor-copy-skill-button"
+                  title="Copy SKILL.md for Claude Code, Codex, Cursor, or ChatGPT"
+                  className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  {copiedSkill ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-stone-500" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedSkill ? 'Copied Skill' : 'Agent Skill'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   disabled={saving || !isDirty || diagnostics.length > 0}

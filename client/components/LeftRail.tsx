@@ -6,6 +6,7 @@ import type {
   StarterTemplate,
 } from '../../shared/types.js';
 import { STARTER_TEMPLATES } from '../../shared/templates.js';
+import { ARTIFACT_AGENT_SKILL_MD } from '../../shared/agent-skill.js';
 import {
   Plus,
   Lock,
@@ -16,6 +17,9 @@ import {
   Share2,
   Loader2,
   FileCode2,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 
 interface LeftRailProps {
@@ -52,6 +56,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSignOut,
 }) => {
   const [templateMenuOpen, setTemplateMenuOpen] = useState<boolean>(false);
+  const [copiedSkill, setCopiedSkill] = useState<boolean>(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -75,6 +80,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   const handlePickTemplate = async (template: StarterTemplate): Promise<void> => {
     setTemplateMenuOpen(false);
     await onCreateFromTemplate(template);
+  };
+
+  const handleCopySkill = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(ARTIFACT_AGENT_SKILL_MD);
+      setCopiedSkill(true);
+      window.setTimeout(() => setCopiedSkill(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
   };
 
   return (
@@ -140,6 +155,30 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       </p>
                     </button>
                   ))}
+                  <div className="border-t border-stone-100 mt-1 pt-1.5 px-1.5 pb-1 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySkill()}
+                      data-testid="rail-copy-skill-button"
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 cursor-pointer"
+                    >
+                      {copiedSkill ? (
+                        <Check className="w-3 h-3 text-emerald-700" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-stone-500" />
+                      )}
+                      <span>{copiedSkill ? 'Copied Skill' : 'Copy AI Agent Skill'}</span>
+                    </button>
+                    <a
+                      href="/skill.md"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[10px] font-mono text-stone-400 hover:text-stone-800 px-1"
+                    >
+                      /skill.md
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
                 </div>
               )}
             </div>

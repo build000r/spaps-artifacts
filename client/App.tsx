@@ -31,6 +31,7 @@ import { LeftRail } from './components/LeftRail.js';
 import { ArtifactPane } from './components/ArtifactPane.js';
 import { SpapsGate, type MfaChallengeState } from './components/SpapsGate.js';
 import { HostedBanner } from './components/HostedBanner.js';
+import { PublicShowcase } from './components/PublicShowcase.js';
 import {
   Loader2,
   ShieldAlert,
@@ -743,40 +744,50 @@ export const App: React.FC = () => {
     }
   }
 
-  // Hub Route (/) — requires SPAPS sign-in
+  // Hub Route (/) — public walkthrough showcase + live SPAPS sign-in gate
   if (!me || !accessToken) {
     return (
       <div className="min-h-screen flex flex-col bg-[#faf9f7]">
         {renderBanner}
-        <div className="flex-1">
-          <SpapsGate
-            client={spapsClient}
-            apiUrl={publicConfig.apiUrl}
-            headline="Sign in to SPAPS Artifacts"
-            subtitle={
-              bootError ||
-              (publicConfig.creatorBillingEnabled
-                ? `Try the Free Demo (1 artifact free) or unlock 25 hosted apps with a Creator Pass (${publicConfig.creatorPriceDisplay}).`
-                : 'Create, share, and gate interactive TypeScript apps with Sweet Potato (SPAPS).')
-            }
-            redirectPath="/"
-            onAuthenticated={async (token, refresh) => {
-              await establishVerifiedSession(token, refresh);
-            }}
-            footerSlot={
-              <div className="flex items-center justify-between text-xs text-stone-500">
-                <span>Want to try a live public artifact first?</span>
-                <button
-                  type="button"
-                  onClick={() => navigate('/a/saas-roi-payback-modeler')}
-                  className="inline-flex items-center gap-1 font-medium text-stone-900 hover:underline underline-offset-2 cursor-pointer"
-                >
-                  Open public demo
-                  <ExternalLink className="w-3 h-3" />
-                </button>
-              </div>
-            }
-          />
+        <div className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+            <div className="lg:col-span-7 min-w-0">
+              <PublicShowcase
+                onOpenPublicDemo={() => navigate('/a/saas-roi-payback-modeler')}
+              />
+            </div>
+            <div className="lg:col-span-5 lg:sticky lg:top-8">
+              <SpapsGate
+                embedded
+                client={spapsClient}
+                apiUrl={publicConfig.apiUrl}
+                headline="Sign in to SPAPS Artifacts"
+                subtitle={
+                  bootError ||
+                  (publicConfig.creatorBillingEnabled
+                    ? `Start with 1 free hosted artifact or unlock 25 hosted apps with a Creator Pass (${publicConfig.creatorPriceDisplay}).`
+                    : 'Create, share, and gate interactive TypeScript apps with Sweet Potato (SPAPS).')
+                }
+                redirectPath="/"
+                onAuthenticated={async (token, refresh) => {
+                  await establishVerifiedSession(token, refresh);
+                }}
+                footerSlot={
+                  <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
+                    <span>Try the public artifact without signing in</span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/a/saas-roi-payback-modeler')}
+                      className="inline-flex items-center gap-1 font-medium text-stone-900 hover:underline underline-offset-2 shrink-0 cursor-pointer"
+                    >
+                      Live demo
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                }
+              />
+            </div>
+          </div>
         </div>
       </div>
     );

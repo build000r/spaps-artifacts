@@ -5,6 +5,7 @@ import type { Express, Request, Response, NextFunction } from 'express';
 import { loadConfig, type AppConfig } from './config.js';
 import { ArtifactStore } from './db.js';
 import { createApiRouter } from './routes.js';
+import { ARTIFACT_AGENT_SKILL_MD } from '../shared/agent-skill.js';
 
 export interface CreatedApp {
   app: Express;
@@ -24,6 +25,11 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<Cre
   app.use(express.json({ limit: '512kb' }));
 
   app.use('/api', createApiRouter(config, store));
+
+  // LLM-native raw skill file for AI coding agents (Claude Code, Codex, Cursor, ChatGPT)
+  app.get('/skill.md', (_req: Request, res: Response) => {
+    res.type('text/markdown; charset=utf-8').status(200).send(ARTIFACT_AGENT_SKILL_MD);
+  });
 
   // Return JSON 404 for unknown API routes
   app.use('/api', (_req: Request, res: Response) => {

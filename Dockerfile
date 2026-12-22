@@ -8,6 +8,7 @@ COPY tsconfig*.json vite.config.ts index.html ./
 COPY shared ./shared
 COPY server ./server
 COPY client ./client
+COPY public ./public
 
 RUN npm run build
 

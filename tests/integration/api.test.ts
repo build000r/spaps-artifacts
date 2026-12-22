@@ -652,4 +652,17 @@ describe('SPAPS Artifacts Server & Compiler Integration Suite', () => {
       expect(fifth.json.code).toBe('COMPILE_BURST_LIMIT');
     });
   });
+
+  describe('LLM-Native Agent Skill Endpoint (/skill.md)', () => {
+    it('serves GET /skill.md as text/markdown with compiler allowlist and SPAPS auth rules', async () => {
+      const res = await fetch(`${baseUrl}/skill.md`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type') || '').toContain('text/markdown');
+      const body = await res.text();
+      expect(body).toContain('name: spaps-artifacts-builder');
+      expect(body).toContain('lucide-react');
+      expect(body).toContain('Sweet Potato (SPAPS)');
+      expect(body).not.toMatch(/spaps_sec_[A-Za-z0-9_-]{8,}/);
+    });
+  });
 });

@@ -316,33 +316,24 @@ export class ArtifactStore {
     return rows.map((row) => ({ ...toArtifactSummary(row), accessReason: 'explicit_invite' }));
   }
 
-  listTeamVisibleForMember(userId: string, email: string): ArtifactSummary[] {
-    const normalizedEmail = email.toLowerCase();
+  listTeamVisibleForMember(userId: string): ArtifactSummary[] {
     const rows = this.db
       .prepare(
         `
-        SELECT DISTINCT a.id, a.slug, a.owner_user_id, a.owner_email, a.owner_name,
+        SELECT a.id, a.slug, a.owner_user_id, a.owner_email, a.owner_name,
                a.title, a.visibility, a.created_at, a.updated_at,
                (SELECT COUNT(*) FROM artifact_grants g2 WHERE g2.artifact_id = a.id) AS grant_count
         FROM artifacts a
-        LEFT JOIN artifact_grants g
-          ON g.artifact_id = a.id
-         AND (g.grantee_user_id = ? OR g.grantee_email = ?)
         WHERE a.owner_user_id != ?
-          AND (a.visibility IN ('team', 'public') OR g.id IS NOT NULL)
+          AND a.visibility IN ('team', 'public')
         ORDER BY a.owner_name ASC, a.updated_at DESC
       `,
       )
-      .all(userId, normalizedEmail, userId) as ArtifactRow[];
+      .all(userId) as ArtifactRow[];
 
     return rows.map((row) => {
       const summary = toArtifactSummary(row);
-      const accessReason =
-        row.visibility === 'public'
-          ? 'public'
-          : row.visibility === 'team'
-            ? 'team_entitlement'
-            : 'explicit_invite';
+      const accessReason = row.visibility === 'public' ? 'public' : 'team_entitlement';
       return { ...summary, accessReason };
     });
   }
