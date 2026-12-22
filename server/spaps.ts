@@ -52,7 +52,7 @@ function getHttpStatusFromError(err: unknown): number | undefined {
  * Instantiate a fresh, non-shared SPAPS server client for a single request.
  * Never reuse a singleton client across requests when calling setAccessToken().
  */
-export function createPerRequestSpapsClient(config: AppConfig, accessToken: string): SPAPSClient {
+export function createPerRequestSpapsClient(config: AppConfig, accessToken?: string): SPAPSClient {
   if (!config.spapsApiKey) {
     throw new SpapsAuthFailure(503, 'SPAPS_API_KEY is not configured on the server.');
   }
@@ -60,8 +60,71 @@ export function createPerRequestSpapsClient(config: AppConfig, accessToken: stri
     apiUrl: config.spapsApiUrl,
     authReadCacheTtlMs: 0,
   });
-  client.setAccessToken(accessToken);
+  if (accessToken) {
+    client.setAccessToken(accessToken);
+  }
   return client;
+}
+
+/**
+ * Evaluate live SPAPS team & Creator Pass entitlements for a verified SPAPS user.
+ * Works for both browser JWT sessions and revocable Personal Agent Tokens.
+ * Fails closed with 503 if SPAPS is unreachable or returns 5xx.
+ */
+export async function verifyUserEntitlementsWithSpaps(
+  config: AppConfig,
+  user: VerifiedUser,
+  clientOverride?: SPAPSClient,
+): Promise<VerifiedSessionContext> {
+  const client = clientOverride ?? createPerRequestSpapsClient(config);
+
+  let teamEntitled = false;
+  try {
+    const entitlementResult = await client.entitlements.check(
+      config.teamEntitlementKey,
+      user.id,
+    );
+    teamEntitled = Boolean(entitlementResult?.entitled);
+  } catch (err) {
+    const status = getHttpStatusFromError(err);
+    if (status === 401) {
+      throw new SpapsAuthFailure(401, 'Session expired during entitlement check');
+    }
+    throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
+  }
+
+  const emailDomain = user.email.split('@')[1] ?? '';
+  const isTeamMember =
+    teamEntitled || (Boolean(emailDomain) && config.teamEmailDomains.includes(emailDomain));
+  const teamReason: TeamReason = teamEntitled
+    ? 'spaps_entitlement'
+    : isTeamMember
+      ? 'email_domain'
+      : 'none';
+
+  let hasCreatorPass = isTeamMember;
+  if (!hasCreatorPass && config.creatorPriceId) {
+    try {
+      const creatorResult = await client.entitlements.check(
+        config.creatorEntitlementKey,
+        user.id,
+      );
+      hasCreatorPass = Boolean(creatorResult?.entitled);
+    } catch (err) {
+      const status = getHttpStatusFromError(err);
+      if (status === 401) {
+        throw new SpapsAuthFailure(401, 'Session expired during entitlement check');
+      }
+      throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
+    }
+  }
+
+  return {
+    user,
+    isTeamMember,
+    teamReason,
+    hasCreatorPass,
+  };
 }
 
 /**
@@ -109,55 +172,7 @@ export async function verifySessionWithSpaps(
     role: rawUser.role,
   };
 
-  // Live team entitlement check — ALWAYS pass verified user.id from bearer token
-  let teamEntitled = false;
-  try {
-    const entitlementResult = await client.entitlements.check(
-      config.teamEntitlementKey,
-      user.id,
-    );
-    teamEntitled = Boolean(entitlementResult?.entitled);
-  } catch (err) {
-    const status = getHttpStatusFromError(err);
-    if (status === 401) {
-      throw new SpapsAuthFailure(401, 'Session expired during entitlement check');
-    }
-    throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
-  }
-
-  const emailDomain = email.split('@')[1] ?? '';
-  const isTeamMember =
-    teamEntitled || (Boolean(emailDomain) && config.teamEmailDomains.includes(emailDomain));
-  const teamReason: TeamReason = teamEntitled
-    ? 'spaps_entitlement'
-    : isTeamMember
-      ? 'email_domain'
-      : 'none';
-
-  // Live Creator Pass entitlement check when hosted Creator Pass billing is enabled
-  let hasCreatorPass = isTeamMember;
-  if (!hasCreatorPass && config.creatorPriceId) {
-    try {
-      const creatorResult = await client.entitlements.check(
-        config.creatorEntitlementKey,
-        user.id,
-      );
-      hasCreatorPass = Boolean(creatorResult?.entitled);
-    } catch (err) {
-      const status = getHttpStatusFromError(err);
-      if (status === 401) {
-        throw new SpapsAuthFailure(401, 'Session expired during entitlement check');
-      }
-      throw new SpapsAuthFailure(503, 'Entitlement verification service unavailable');
-    }
-  }
-
-  return {
-    user,
-    isTeamMember,
-    teamReason,
-    hasCreatorPass,
-  };
+  return verifyUserEntitlementsWithSpaps(config, user, client);
 }
 
 export async function createCreatorCheckoutSession(

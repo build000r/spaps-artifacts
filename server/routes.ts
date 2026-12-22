@@ -1,19 +1,24 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import type {
   AccessReason,
+  AgentTokenCreatedResponse,
   ArtifactDetailResponse,
   ArtifactListResponse,
   ArtifactVisibility,
   CreatorPlanTier,
   CreatorQuotaSummary,
+  DeviceAuthPollResponse,
+  DeviceAuthStartResponse,
   HealthResponse,
   MeResponse,
   PublicClientConfig,
+  PublishArtifactResponse,
   TeamAuthorGroup,
 } from '../shared/types.js';
 import type { AppConfig } from './config.js';
-import type { ArtifactStore } from './db.js';
+import { slugifyTitle, type ArtifactStore } from './db.js';
 import { compileArtifactTsx } from './compiler.js';
 import {
   createCreatorCheckoutSession,
@@ -21,11 +26,52 @@ import {
   probeSpapsHealth,
   SpapsAuthFailure,
   verifySessionWithSpaps,
+  verifyUserEntitlementsWithSpaps,
   type VerifiedSessionContext,
 } from './spaps.js';
 
 const VALID_VISIBILITIES = new Set<ArtifactVisibility>(['private', 'team', 'public']);
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const DEVICE_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DEVICE_CODE_TTL_MS = 10 * 60 * 1000;
+
+interface PendingDeviceAuth {
+  deviceCode: string;
+  userCode: string;
+  label: string;
+  expiresAt: number;
+  approvedPayload?: {
+    token: string;
+    email: string;
+    label: string;
+  };
+}
+
+function generateUserCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    out += DEVICE_CODE_CHARS[bytes[i]! % DEVICE_CODE_CHARS.length]!;
+    if (i === 3) out += '-';
+  }
+  return out;
+}
+
+function normalizeUserCode(input: string): string {
+  const cleaned = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.length === 8) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+  }
+  return input.trim().toUpperCase();
+}
+
+function resolveAppBaseUrl(req: Request, config: AppConfig): string {
+  if (config.publicAppUrl) {
+    return config.publicAppUrl.replace(/\/+$/, '');
+  }
+  const host = req.get('host') || `localhost:${config.port}`;
+  return `${req.protocol}://${host}`;
+}
 
 function isValidVisibility(val: unknown): val is ArtifactVisibility {
   return typeof val === 'string' && VALID_VISIBILITIES.has(val as ArtifactVisibility);
@@ -43,21 +89,62 @@ function sendAuthFailure(res: Response, err: unknown): void {
   res.status(503).json({ error: 'Authentication service unavailable' });
 }
 
+type AuthKind = 'spaps_jwt' | 'agent_token';
+
+async function verifyBearerToken(
+  token: string | null,
+  config: AppConfig,
+  store: ArtifactStore,
+): Promise<{ session: VerifiedSessionContext; token: string; authKind: AuthKind }> {
+  if (!token) {
+    throw new SpapsAuthFailure(401, 'Authentication required');
+  }
+
+  if (token.startsWith('art_pat_')) {
+    const verified = store.verifyAgentToken(token);
+    if (!verified) {
+      throw new SpapsAuthFailure(401, 'Invalid or revoked agent token');
+    }
+    const session = await verifyUserEntitlementsWithSpaps(config, verified.user);
+    store.upsertUser(session.user);
+    return { session, token, authKind: 'agent_token' };
+  }
+
+  const session = await verifySessionWithSpaps(config, token);
+  store.upsertUser(session.user);
+  return { session, token, authKind: 'spaps_jwt' };
+}
+
 async function requireVerifiedSession(
   req: Request,
   res: Response,
   config: AppConfig,
   store: ArtifactStore,
-): Promise<{ session: VerifiedSessionContext; token: string } | null> {
+): Promise<{ session: VerifiedSessionContext; token: string; authKind: AuthKind } | null> {
   const token = extractBearerToken(req.headers.authorization);
   try {
-    const session = await verifySessionWithSpaps(config, token);
-    store.upsertUser(session.user);
-    return { session, token: token! };
+    return await verifyBearerToken(token, config, store);
   } catch (err) {
     sendAuthFailure(res, err);
     return null;
   }
+}
+
+async function requireBrowserSession(
+  req: Request,
+  res: Response,
+  config: AppConfig,
+  store: ArtifactStore,
+): Promise<{ session: VerifiedSessionContext; token: string } | null> {
+  const auth = await requireVerifiedSession(req, res, config, store);
+  if (!auth) return null;
+  if (auth.authKind !== 'spaps_jwt') {
+    res.status(403).json({
+      error: 'This action requires an interactive browser SPAPS session, not an agent token.',
+    });
+    return null;
+  }
+  return { session: auth.session, token: auth.token };
 }
 
 function toVerifiedViewer(session: VerifiedSessionContext) {
@@ -113,6 +200,18 @@ function buildQuotaSummary(
 export function createApiRouter(config: AppConfig, store: ArtifactStore): Router {
   const router = Router();
   const compileBurstWindow = new Map<string, number[]>();
+  const pendingDevicesByDeviceCode = new Map<string, PendingDeviceAuth>();
+  const pendingDevicesByUserCode = new Map<string, PendingDeviceAuth>();
+
+  function pruneExpiredDevices(): void {
+    const now = Date.now();
+    for (const [deviceCode, entry] of pendingDevicesByDeviceCode.entries()) {
+      if (entry.expiresAt <= now) {
+        pendingDevicesByDeviceCode.delete(deviceCode);
+        pendingDevicesByUserCode.delete(entry.userCode);
+      }
+    }
+  }
 
   function checkAndRecordCompileQuota(
     session: VerifiedSessionContext,
@@ -196,7 +295,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
   // Create hosted SPAPS Stripe one-time checkout session for the Creator Pass
   router.post('/billing/checkout', async (req: Request, res: Response) => {
-    const auth = await requireVerifiedSession(req, res, config, store);
+    const auth = await requireBrowserSession(req, res, config, store);
     if (!auth) return;
 
     if (!config.creatorPriceId) {
@@ -209,8 +308,7 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       return;
     }
 
-    const host = req.get('host') || `localhost:${config.port}`;
-    const appBaseUrl = config.publicAppUrl || `${req.protocol}://${host}`;
+    const appBaseUrl = resolveAppBaseUrl(req, config);
 
     try {
       const checkout = await createCreatorCheckoutSession(config, auth.token, appBaseUrl);
@@ -220,6 +318,135 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
         err instanceof Error ? err.message : 'Unable to start Stripe checkout right now.';
       res.status(502).json({ error: message });
     }
+  });
+
+  // --- Coding Agent Device Login & Revocable Personal Agent Tokens ---
+
+  // Step 1: CLI starts device authorization and receives a browser approval URL
+  router.post('/agent/device/start', (req: Request, res: Response) => {
+    pruneExpiredDevices();
+    const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+    const label = rawLabel.slice(0, 80) || 'Coding Agent CLI';
+    const deviceCode = crypto.randomBytes(32).toString('hex');
+    let userCode = generateUserCode();
+    while (pendingDevicesByUserCode.has(userCode)) {
+      userCode = generateUserCode();
+    }
+
+    const entry: PendingDeviceAuth = {
+      deviceCode,
+      userCode,
+      label,
+      expiresAt: Date.now() + DEVICE_CODE_TTL_MS,
+    };
+    pendingDevicesByDeviceCode.set(deviceCode, entry);
+    pendingDevicesByUserCode.set(userCode, entry);
+
+    const appBaseUrl = resolveAppBaseUrl(req, config);
+    const payload: DeviceAuthStartResponse = {
+      deviceCode,
+      userCode,
+      verifyUrl: `${appBaseUrl}/connect?code=${encodeURIComponent(userCode)}`,
+      expiresIn: Math.floor(DEVICE_CODE_TTL_MS / 1000),
+      intervalSeconds: 2,
+    };
+    res.status(200).json(payload);
+  });
+
+  // Step 2: Signed-in SPAPS browser user approves the device code on /connect
+  router.post('/agent/device/approve', async (req: Request, res: Response) => {
+    const auth = await requireBrowserSession(req, res, config, store);
+    if (!auth) return;
+
+    pruneExpiredDevices();
+    const rawCode = typeof req.body?.userCode === 'string' ? req.body.userCode : '';
+    const userCode = normalizeUserCode(rawCode);
+    const entry = pendingDevicesByUserCode.get(userCode);
+    if (!entry || entry.approvedPayload) {
+      res.status(404).json({
+        error: 'Verification code not found or already expired. Restart login from your terminal.',
+      });
+      return;
+    }
+
+    const customLabel =
+      typeof req.body?.label === 'string' && req.body.label.trim()
+        ? req.body.label.trim().slice(0, 80)
+        : entry.label;
+
+    const created = store.createAgentToken(auth.session.user, customLabel);
+    entry.approvedPayload = {
+      token: created.token,
+      email: auth.session.user.email,
+      label: created.record.label,
+    };
+    pendingDevicesByUserCode.delete(entry.userCode);
+
+    res.status(200).json({
+      approved: true,
+      label: created.record.label,
+      tokenSummary: created.record,
+    });
+  });
+
+  // Step 3: CLI polls until browser approves; token is handed off ONCE and deleted from memory
+  router.post('/agent/device/poll', (req: Request, res: Response) => {
+    pruneExpiredDevices();
+    const deviceCode = typeof req.body?.deviceCode === 'string' ? req.body.deviceCode.trim() : '';
+    const entry = pendingDevicesByDeviceCode.get(deviceCode);
+    if (!entry) {
+      const expired: DeviceAuthPollResponse = { status: 'expired' };
+      res.status(200).json(expired);
+      return;
+    }
+
+    if (!entry.approvedPayload) {
+      const pending: DeviceAuthPollResponse = { status: 'pending' };
+      res.status(200).json(pending);
+      return;
+    }
+
+    const approved: DeviceAuthPollResponse = {
+      status: 'approved',
+      token: entry.approvedPayload.token,
+      email: entry.approvedPayload.email,
+      label: entry.approvedPayload.label,
+    };
+    pendingDevicesByDeviceCode.delete(deviceCode);
+    pendingDevicesByUserCode.delete(entry.userCode);
+    res.status(200).json(approved);
+  });
+
+  // List active agent tokens (browser SPAPS session only)
+  router.get('/agent/tokens', async (req: Request, res: Response) => {
+    const auth = await requireBrowserSession(req, res, config, store);
+    if (!auth) return;
+    res.status(200).json({ tokens: store.listAgentTokens(auth.session.user.id) });
+  });
+
+  // Mint a named personal agent token (browser SPAPS session only; plaintext shown once)
+  router.post('/agent/tokens', async (req: Request, res: Response) => {
+    const auth = await requireBrowserSession(req, res, config, store);
+    if (!auth) return;
+    const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+    const created: AgentTokenCreatedResponse = store.createAgentToken(
+      auth.session.user,
+      rawLabel || 'Coding Agent Token',
+    );
+    res.status(201).json(created);
+  });
+
+  // Immediately revoke an agent token (browser SPAPS session only)
+  router.delete('/agent/tokens/:id', async (req: Request, res: Response) => {
+    const auth = await requireBrowserSession(req, res, config, store);
+    if (!auth) return;
+    const tokenId = String(req.params.id || '');
+    const revoked = store.revokeAgentToken(auth.session.user.id, tokenId);
+    if (!revoked) {
+      res.status(404).json({ error: 'Agent token not found.' });
+      return;
+    }
+    res.status(200).json({ revoked: true, id: tokenId });
   });
 
   // List artifacts strictly filtered by server-side access rules (never returns source/compiled bundles)
@@ -269,6 +496,130 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
     const sourceTsx = typeof req.body?.sourceTsx === 'string' ? req.body.sourceTsx : '';
     const result = await compileArtifactTsx(sourceTsx);
     res.status(200).json(result);
+  });
+
+  // Agent-first upsert publish endpoint (create new OR update existing owned artifact by slug)
+  router.post('/artifacts/publish', async (req: Request, res: Response) => {
+    const auth = await requireVerifiedSession(req, res, config, store);
+    if (!auth) return;
+    const { session } = auth;
+
+    const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const rawSlug = typeof req.body?.slug === 'string' ? slugifyTitle(req.body.slug.trim()) : '';
+    const sourceTsx = typeof req.body?.sourceTsx === 'string' ? req.body.sourceTsx : '';
+    const rawVisibility = req.body?.visibility;
+    const rawInvites: unknown[] = Array.isArray(req.body?.inviteEmails) ? req.body.inviteEmails : [];
+
+    if (rawVisibility !== undefined && !isValidVisibility(rawVisibility)) {
+      res.status(400).json({ error: 'Visibility must be private, team, or public.' });
+      return;
+    }
+
+    const inviteEmails: string[] = [];
+    for (const item of rawInvites) {
+      const email = typeof item === 'string' ? item.trim().toLowerCase() : '';
+      if (!EMAIL_REGEX.test(email)) {
+        res.status(400).json({ error: `Invalid invite email: "${String(item)}"` });
+        return;
+      }
+      if (email !== session.user.email.toLowerCase() && !inviteEmails.includes(email)) {
+        inviteEmails.push(email);
+      }
+    }
+
+    const existing = rawSlug ? store.getArtifactBySlug(rawSlug) : null;
+    if (existing && existing.ownerUserId !== session.user.id) {
+      res.status(403).json({
+        error: `Slug "${rawSlug}" is owned by another user. Choose a different --slug or omit --slug.`,
+      });
+      return;
+    }
+
+    const quota = buildQuotaSummary(config, store, session);
+    if (!existing && quota.artifactsUsed >= quota.maxArtifacts) {
+      const canUpgrade = quota.billingEnabled && !quota.hasCreatorPass;
+      res.status(canUpgrade ? 402 : 403).json({
+        error: canUpgrade
+          ? `Free Demo includes ${quota.maxArtifacts} hosted artifact. Upgrade to the Creator Pass (${quota.priceDisplay}) for up to ${config.creatorMaxArtifacts} artifacts.`
+          : `Artifact limit reached (${quota.maxArtifacts} max). Delete an existing artifact or update an existing slug.`,
+        code: 'ARTIFACT_LIMIT_REACHED',
+        upgradeAvailable: canUpgrade,
+      });
+      return;
+    }
+
+    const effectiveTitle = rawTitle || existing?.title || '';
+    if (!effectiveTitle || effectiveTitle.length > 120) {
+      res.status(400).json({ error: 'Title is required and must be 120 characters or fewer.' });
+      return;
+    }
+
+    if (!checkAndRecordCompileQuota(session, res)) return;
+
+    const compiled = await compileArtifactTsx(sourceTsx);
+    if (!compiled.ok) {
+      res.status(400).json({
+        error: 'TypeScript compilation failed',
+        diagnostics: compiled.diagnostics,
+      });
+      return;
+    }
+
+    const artifact = existing
+      ? store.updateArtifact(existing.id, {
+          title: effectiveTitle,
+          ...(rawVisibility !== undefined ? { visibility: rawVisibility } : {}),
+          sourceTsx,
+          compiledJs: compiled.compiledJs,
+          compiledCss: compiled.compiledCss,
+        })
+      : store.createArtifact({
+          owner: session.user,
+          title: effectiveTitle,
+          ...(rawSlug ? { slug: rawSlug } : {}),
+          sourceTsx,
+          compiledJs: compiled.compiledJs,
+          compiledCss: compiled.compiledCss,
+          visibility: rawVisibility ?? 'private',
+        });
+
+    if (!artifact) {
+      res.status(500).json({ error: 'Failed to persist published artifact.' });
+      return;
+    }
+
+    if (inviteEmails.length > 0) {
+      const currentGrants = store.listGrants(artifact.id);
+      const existingEmails = new Set(currentGrants.map((g) => g.granteeEmail.toLowerCase()));
+      const newEmails = inviteEmails.filter((e) => !existingEmails.has(e));
+      if (currentGrants.length + newEmails.length > quota.maxGrantsPerArtifact) {
+        const canUpgrade = quota.billingEnabled && !quota.hasCreatorPass;
+        res.status(canUpgrade ? 402 : 403).json({
+          error: canUpgrade
+            ? `Free Demo allows up to ${quota.maxGrantsPerArtifact} invited emails per artifact. Upgrade to the Creator Pass (${quota.priceDisplay}) for up to ${config.creatorMaxGrants} invites.`
+            : `Maximum invited emails reached (${quota.maxGrantsPerArtifact}) for this artifact.`,
+          code: 'GRANT_LIMIT_REACHED',
+          upgradeAvailable: canUpgrade,
+        });
+        return;
+      }
+      for (const email of newEmails) {
+        store.addGrant(artifact.id, email, session.user.id);
+      }
+    }
+
+    const grants = store.listGrants(artifact.id);
+    const appBaseUrl = resolveAppBaseUrl(req, config);
+    const payload: PublishArtifactResponse = {
+      action: existing ? 'updated' : 'created',
+      url: `${appBaseUrl}/a/${artifact.slug}`,
+      artifact: { ...artifact, grantCount: grants.length },
+      accessReason: 'owner',
+      isOwner: true,
+      verifiedViewer: toVerifiedViewer(session),
+      grants,
+    };
+    res.status(existing ? 200 : 201).json(payload);
   });
 
   // Create artifact owned by verified SPAPS user
@@ -354,8 +705,8 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
       let session: VerifiedSessionContext | null = null;
       if (token) {
         try {
-          session = await verifySessionWithSpaps(config, token);
-          store.upsertUser(session.user);
+          const verified = await verifyBearerToken(token, config, store);
+          session = verified.session;
         } catch {
           // Public artifacts remain viewable even if a stale/revoked token was attached
           session = null;
@@ -384,8 +735,8 @@ export function createApiRouter(config: AppConfig, store: ArtifactStore): Router
 
     let session: VerifiedSessionContext;
     try {
-      session = await verifySessionWithSpaps(config, token);
-      store.upsertUser(session.user);
+      const verified = await verifyBearerToken(token, config, store);
+      session = verified.session;
     } catch (err) {
       sendAuthFailure(res, err);
       return;

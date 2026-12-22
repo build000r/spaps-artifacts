@@ -1,95 +1,148 @@
-export const ARTIFACT_STARTER_PROMPT = `Build a single-file interactive TypeScript React (.tsx) artifact for SPAPS Artifacts following https://artifacts.sweetpotato.dev/skill.md:
-- Goal: [describe your interactive calculator, proposal, dashboard, or checklist]
-- Default-export one React component using ONLY \`react\` and \`lucide-react\` + Tailwind CSS utility classes.
-- No external chart libraries, no network/fetch/localStorage calls, no \`// @ts-nocheck\`, and no custom login screens (Sweet Potato / SPAPS enforces Private, Team, Public, and email-invited access automatically outside the sandbox).
-- Style in warm monochrome (#faf9f7 canvas, white cards, crisp stone-200 borders, stone-900 primary buttons, tabular-nums for figures).`;
+export const AGENT_INSTALL_COMMAND = `mkdir -p ~/.local/bin ~/.claude/skills/spaps-artifacts && \\
+curl -fsSL https://artifacts.sweetpotato.dev/cli.mjs -o ~/.local/bin/spaps-artifacts && \\
+chmod +x ~/.local/bin/spaps-artifacts && \\
+curl -fsSL https://artifacts.sweetpotato.dev/skill.md -o ~/.claude/skills/spaps-artifacts/SKILL.md`;
+
+export const ARTIFACT_STARTER_PROMPT = `Follow https://artifacts.sweetpotato.dev/skill.md to build an interactive [describe your calculator, proposal, dashboard, or checklist] as a single-file TypeScript React (.tsx) app and publish it directly to SPAPS Artifacts via the CLI (do not ask me to paste code—upload it directly and return the live https://artifacts.sweetpotato.dev/a/<slug> URL).`;
 
 export const ARTIFACT_AGENT_SKILL_MD = `---
 name: spaps-artifacts-builder
 description: >-
-  Generate polished, single-file interactive TypeScript React (.tsx) artifacts
-  that compile cleanly on the first paste in SPAPS Artifacts
-  (https://artifacts.sweetpotato.dev), with strict sandbox safety, zero
-  disallowed imports, and Sweet Potato (SPAPS) auth handled cleanly outside
-  the sandbox.
+  Build and directly publish interactive single-file TypeScript React (.tsx)
+  artifacts to SPAPS Artifacts (https://artifacts.sweetpotato.dev) from your
+  coding agent via the zero-dependency CLI or REST API, with Sweet Potato
+  (SPAPS) handling Private, Team, Public, and email-invited access automatically.
 ---
 
-# SPAPS Artifacts — Builder Skill (Copy & Paste into Claude Code, Codex, Cursor, or ChatGPT)
+# SPAPS Artifacts — Direct-Publish Skill for AI Coding Agents
 
-Use this skill whenever the user asks you to create or edit an interactive
-TypeScript artifact for **SPAPS Artifacts** (\`https://artifacts.sweetpotato.dev\`
-or a self-hosted instance of \`https://github.com/build000r/spaps-artifacts\`).
+Use this skill in **Claude Code, Codex, Cursor, or any terminal coding agent**
+whenever the user asks you to build, update, or share an interactive web app on
+**SPAPS Artifacts** (\`https://artifacts.sweetpotato.dev\` or a self-hosted instance).
 
-## Install or Derive This Skill for Your Coding Agent
+**Core Rule: NEVER ask the user to copy and paste code into a browser.**
+Write the \`.tsx\` file locally, upload it directly using the CLI (or REST API),
+fix any compiler errors returned by the server automatically, and return the
+live \`https://artifacts.sweetpotato.dev/a/<slug>\` link.
 
-Save this file directly into your project or global skills folder so your agent
-applies it automatically—and feel free to fork or derive your own domain skills
-(sales calculators, client proposals, ops checklists) on top of it:
+## 1. Install CLI & Skill (One-Time, Zero Dependencies — Node 18+)
 
 \`\`\`bash
-mkdir -p .claude/skills/spaps-artifacts
-curl -fsSL https://artifacts.sweetpotato.dev/skill.md -o .claude/skills/spaps-artifacts/SKILL.md
+${AGENT_INSTALL_COMMAND}
 \`\`\`
 
-## Hard Compiler & Sandbox Rules (Must Obey)
+If \`~/.local/bin\` is not on \`PATH\`, invoke \`~/.local/bin/spaps-artifacts\` or download
+and run on the fly:
 
-Every artifact is typechecked strictly on the server with TypeScript, bundled
-offline with \`esbuild\`, styled offline with Tailwind CSS v4, and executed inside
-\`<iframe sandbox="allow-scripts">\` with CSP \`default-src 'none'\`.
+\`\`\`bash
+curl -fsSL https://artifacts.sweetpotato.dev/cli.mjs -o /tmp/spaps-artifacts.mjs
+node /tmp/spaps-artifacts.mjs whoami
+\`\`\`
 
-1. **Single self-contained \`.tsx\` file with a default export.**
-   - Always export one React component as default:
-     \`export default function MyArtifact(): React.ReactElement { ... }\`
+## 2. Authorize Your Agent (One-Time Browser Click — No Secret Copying)
+
+First check if the user is already authenticated:
+
+\`\`\`bash
+spaps-artifacts whoami
+\`\`\`
+
+If not authenticated, run:
+
+\`\`\`bash
+spaps-artifacts login --label "Coding Agent"
+\`\`\`
+
+This prints a short one-time browser URL like:
+\`https://artifacts.sweetpotato.dev/connect?code=ABCD-1234\`
+
+Give that link to the user. They sign in with Sweet Potato (SPAPS) and click
+**Approve coding agent** once. Your CLI receives a revocable personal agent
+token automatically and stores it at \`~/.config/spaps-artifacts/credentials.json\`
+(\`chmod 600\`). You can also use \`SPAPS_ARTIFACTS_TOKEN\` in headless/CI shells.
+
+## 3. Publish, Update & Share Directly from the Terminal
+
+Write your React component to a local \`.tsx\` file, then publish it directly:
+
+\`\`\`bash
+# Create a new artifact (defaults to private)
+spaps-artifacts publish ./roi-modeler.tsx \\
+  --title "Q3 ROI Modeler" \\
+  --visibility public
+
+# Update the exact same live URL in place on subsequent iterations
+spaps-artifacts publish ./roi-modeler.tsx \\
+  --slug q3-roi-modeler \\
+  --title "Q3 ROI Modeler"
+
+# Publish privately and invite external clients in one command
+spaps-artifacts publish ./client-proposal.tsx \\
+  --title "Acme Q4 Proposal" \\
+  --visibility private \\
+  --invite alex@client.com,jordan@partner.io
+\`\`\`
+
+Manage visibility and invites anytime without opening the browser:
+
+\`\`\`bash
+spaps-artifacts list
+spaps-artifacts visibility my-artifact public   # private | team | public
+spaps-artifacts invite my-artifact client@company.com
+spaps-artifacts revoke my-artifact client@company.com
+\`\`\`
+
+### Self-Healing Compile Loop
+If \`publish\` exits with code \`1\` and prints \`Ln X, Col Y\` TypeScript or import
+diagnostics, fix those exact lines in the local \`.tsx\` file and re-run
+\`spaps-artifacts publish\` until it succeeds and prints the live \`URL:\`.
+
+### Direct REST API Alternative (curl / HTTP)
+Every endpoint accepts \`Authorization: Bearer <token>\`:
+- \`POST https://artifacts.sweetpotato.dev/api/artifacts/publish\`
+  JSON body: \`{ "title": "...", "slug": "optional-existing-slug", "visibility": "private|team|public", "inviteEmails": ["a@b.com"], "sourceTsx": "..." }\`
+  Returns \`{ "action": "created|updated", "url": "https://artifacts.sweetpotato.dev/a/...", "artifact": { ... }, "grants": [...] }\`.
+
+## 4. Hard Compiler & Sandbox Rules (Must Obey)
+
+Every uploaded \`.tsx\` file is strictly typechecked on the server with TypeScript,
+bundled offline with \`esbuild\`, styled offline with Tailwind CSS v4, and run
+inside \`<iframe sandbox="allow-scripts">\` with CSP \`default-src 'none'\`.
+
+1. **Single self-contained \`.tsx\` file with a default export:**
+   \`export default function MyArtifact(): React.ReactElement { ... }\`
 2. **Strict Import Allowlist (ONLY these packages exist):**
-   - \`react\` (e.g., \`import React, { useMemo, useState } from 'react';\`)
-   - \`lucide-react\` (any standard Lucide icon, e.g., \`TrendingUp\`, \`Check\`, \`SlidersHorizontal\`)
-   - \`react/jsx-runtime\` and \`react-dom/client\` (handled automatically; rarely needed directly)
-   - **NEVER import** \`recharts\`, \`chart.js\`, \`framer-motion\`, \`lodash\`, \`axios\`, \`zod\`, \`fs\`, \`path\`, relative files (\`./foo\`), or remote URLs. Any other import fails compilation immediately.
-   - For charts, sparklines, and timelines, render clean inline \`<svg viewBox="...">\` elements driven by React state.
+   - \`react\` (\`import React, { useMemo, useState } from 'react';\`)
+   - \`lucide-react\` (standard icons)
+   - **NEVER import** \`recharts\`, \`chart.js\`, \`framer-motion\`, \`lodash\`, \`axios\`, \`zod\`, \`fs\`, \`path\`, relative files (\`./foo\`), or URLs. Render charts and sparklines as clean inline \`<svg viewBox="...">\` elements.
 3. **Strict TypeScript — zero bypasses:**
-   - Never use \`// @ts-nocheck\`.
-   - Type all state, props, and event handlers explicitly so strict \`tsc\` passes with zero errors (including \`noUncheckedIndexedAccess\` and strict null checks).
-   - Never use \`require(...)\` or dynamic \`import(...)\`.
-4. **Offline Sandbox Isolation (No Network or Storage):**
-   - Do **not** call \`fetch()\`, \`WebSocket\`, \`localStorage\`, \`sessionStorage\`, \`document.cookie\`, or \`window.parent\`. The sandbox blocks all of them by design.
-   - Keep all interactive state in React (\`useState\`, \`useReducer\`, \`useMemo\`) with realistic default data so the artifact feels immediately alive.
-5. **Authentication & Access Control Belong Outside the Artifact:**
-   - **NEVER build a fake login form, password prompt, or API-key input inside an artifact.**
-   - Sweet Potato (SPAPS) enforces \`Private\`, \`Team\`, \`Public\`, and per-email external invites on the server *before* the artifact bundle is ever delivered to the browser.
-   - When the user publishes the artifact in SPAPS Artifacts, they use the **Access** button to flip between \`Private\`, \`Team\`, and \`Public (Anyone with the link)\` or invite external emails with one-click revoke.
+   - Never use \`// @ts-nocheck\`, \`require(...)\`, or dynamic \`import(...)\`.
+   - Type all state, props, and handlers cleanly (strict null checks enabled).
+4. **Offline Sandbox Isolation:**
+   - Never call \`fetch()\`, \`WebSocket\`, \`localStorage\`, \`sessionStorage\`, \`document.cookie\`, or \`window.parent\`. Keep interactive state in React hooks with realistic starter data.
+5. **Authentication Belongs Outside the Artifact:**
+   - **NEVER build a fake login form or password prompt inside an artifact.**
+   - Sweet Potato (SPAPS) enforces \`Private\`, \`Team\`, \`Public\`, and external email invites on the server *before* the bundle is ever delivered to the browser.
 
-## Visual Design System (Make It Look Great Instantly)
+## 5. Visual Design System
 
-Match the warm monochrome, Linear/Notion-level restraint of SPAPS Artifacts:
-
+Match the crisp warm-monochrome aesthetic of SPAPS Artifacts:
 - **Canvas:** \`min-h-screen bg-[#faf9f7] text-stone-900 p-6 md:p-8 font-sans\`
 - **Container:** \`max-w-5xl mx-auto space-y-6\`
 - **Cards:** \`rounded-xl border border-stone-200 bg-white p-5\`
-- **Primary controls / active pills:** \`bg-stone-900 text-white\`
+- **Primary buttons / active pills:** \`bg-stone-900 text-white\`
 - **Secondary controls:** \`border border-stone-200 bg-white text-stone-700 hover:bg-stone-50\`
-- **Numbers & currency:** Always apply \`tabular-nums\` (and \`font-mono\` for figures/dates)
-- **Status accents (sparingly):** Emerald (\`bg-emerald-50 text-emerald-800 border-emerald-200\`), Amber, Rose
-- **Interactivity:** Every artifact should respond immediately to clicks, sliders, toggles, or filters with live computed numbers or inline SVG visuals.
+- **Figures & currency:** \`tabular-nums\` (and \`font-mono\` for dates/amounts)
+- **Status accents (sparingly):** Emerald, Amber, Rose
 
-## Quick Verification Checklist Before Outputting Code
-
-- [ ] Starts with \`import React ... from 'react';\` and optional \`lucide-react\` icons only.
-- [ ] Zero disallowed imports, zero \`fetch\`, zero \`localStorage\`, zero \`@ts-nocheck\`.
-- [ ] Default exports a valid React functional component.
-- [ ] Works completely offline with realistic starter data and responsive Tailwind layout.
-
-## Adding Real SPAPS Auth to Your Own Standalone App (Self-Hosting or Forking)
-
-If the user asks to build a full web app with real login, team roles, or Stripe billing (rather than a single-file sandboxed artifact):
+## 6. Building Standalone Apps with Real SPAPS Auth (Self-Host / Fork)
 
 - Open-source reference repo (MIT): \`https://github.com/build000r/spaps-artifacts\`
 - Guided SPAPS onboarding: \`https://app.sweetpotato.dev/onboarding?slug=spaps-artifacts&origin=http://localhost:5173\`
 - Docs: \`https://docs.sweetpotato.dev\`
-- SDK: \`npm install spaps-sdk@3.0.0\`
-  - Browser uses ONLY the publishable key (\`VITE_SPAPS_PUBLISHABLE_KEY\`) to render ready auth methods from \`client.auth.getMethods()\` (Magic Link, Password, Passkey, TOTP MFA).
-  - Server uses the secret key (\`SPAPS_API_KEY\`) via a fresh per-request \`createServerClient({ authReadCacheTtlMs: 0 })\` to verify every bearer token and check live entitlements before serving data.
+- SDK: \`npm install spaps-sdk@3.0.0\` (publishable key in browser, secret key on server only, per-request \`createServerClient({ authReadCacheTtlMs: 0 })\`).
 
-## Copy-Paste Starter Prompt
+## Starter Prompt to Give Your Agent
 
 \`\`\`text
 ${ARTIFACT_STARTER_PROMPT}

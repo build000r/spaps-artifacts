@@ -1,4 +1,6 @@
 import type {
+  AgentTokenCreatedResponse,
+  AgentTokenSummary,
   ArtifactDetailResponse,
   ArtifactGrant,
   ArtifactListResponse,
@@ -159,4 +161,47 @@ export function extractDiagnostics(err: unknown): CompileDiagnostic[] {
     return err.payload.diagnostics as CompileDiagnostic[];
   }
   return [];
+}
+
+export function approveAgentDevice(
+  token: string,
+  userCode: string,
+  label?: string,
+): Promise<{ approved: true; label: string; tokenSummary: AgentTokenSummary }> {
+  return apiFetch<{ approved: true; label: string; tokenSummary: AgentTokenSummary }>(
+    '/api/agent/device/approve',
+    {
+      method: 'POST',
+      token,
+      body: { userCode, ...(label ? { label } : {}) },
+    },
+  );
+}
+
+export function fetchAgentTokens(token: string): Promise<{ tokens: AgentTokenSummary[] }> {
+  return apiFetch<{ tokens: AgentTokenSummary[] }>('/api/agent/tokens', { token });
+}
+
+export function createAgentToken(
+  token: string,
+  label: string,
+): Promise<AgentTokenCreatedResponse> {
+  return apiFetch<AgentTokenCreatedResponse>('/api/agent/tokens', {
+    method: 'POST',
+    token,
+    body: { label },
+  });
+}
+
+export function revokeAgentToken(
+  token: string,
+  id: string,
+): Promise<{ revoked: true; id: string }> {
+  return apiFetch<{ revoked: true; id: string }>(
+    `/api/agent/tokens/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
 }

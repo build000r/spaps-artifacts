@@ -11,7 +11,11 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { ARTIFACT_AGENT_SKILL_MD, ARTIFACT_STARTER_PROMPT } from '../../shared/agent-skill.js';
+import {
+  AGENT_INSTALL_COMMAND,
+  ARTIFACT_AGENT_SKILL_MD,
+  ARTIFACT_STARTER_PROMPT,
+} from '../../shared/agent-skill.js';
 
 interface PublicShowcaseProps {
   onOpenPublicDemo: () => void;
@@ -38,7 +42,7 @@ const WALKTHROUGH_SLIDES: WalkthroughSlide[] = [
     imageAlt:
       'SPAPS Artifacts Hub displaying My Artifacts, Team artifacts grouped by teammate, Shared With Me, and a live rendered TypeScript dashboard',
     caption:
-      'Browse your own artifacts, teammates\u2019 apps grouped by author, and private artifacts shared directly with your email.',
+      'See every app your coding agents published, teammates\u2019 apps grouped by author, and private apps shared directly with your email.',
     icon: LayoutList,
   },
   {
@@ -50,34 +54,31 @@ const WALKTHROUGH_SLIDES: WalkthroughSlide[] = [
     imageAlt:
       'Access settings popover showing Private, Team, and Public (Anyone with the link) visibility controls alongside invited external emails and revoke buttons',
     caption:
-      'Flip any artifact to Public (\u201cAnyone with the link\u201d), restrict it to your Team, or invite external emails with one-click revoke.',
+      'Flip any app to Public (\u201cAnyone with the link\u201d), restrict it to your Team, or invite external emails\u2014from the UI or straight from your agent CLI.',
     icon: KeyRound,
   },
   {
     id: 'editor',
     step: '3',
-    label: 'Paste TSX & Live Compile',
+    label: 'Live Code & Preview',
     urlBar: 'artifacts.sweetpotato.dev \u00b7 Edit Mode',
     imageSrc: '/walkthrough/03-edit-live-compile.png',
     imageAlt:
       'Split-pane TypeScript source editor on the left paired with a live offline compiled React preview on the right',
     caption:
-      'Paste single-file TypeScript + Tailwind from your coding agent. Strict typechecking and isolated sandbox preview update live.',
+      'Agents push straight from the terminal via CLI and auto-fix any TypeScript diagnostics\u2014while you can still inspect or tweak live in the browser anytime.',
     icon: FileCode2,
   },
 ];
 
-const CLI_INSTALL_SNIPPET = `mkdir -p .claude/skills/spaps-artifacts
-curl -fsSL https://artifacts.sweetpotato.dev/skill.md -o .claude/skills/spaps-artifacts/SKILL.md`;
-
 export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo }) => {
   const [activeIndex, setActiveIndex] = useState<number>(0);
-  const [skillTab, setSkillTab] = useState<'prompt' | 'skill' | 'cli'>('prompt');
-  const [copiedTarget, setCopiedTarget] = useState<'skill' | 'prompt' | 'cli' | null>(null);
+  const [skillTab, setSkillTab] = useState<'cli' | 'prompt' | 'skill'>('cli');
+  const [copiedTarget, setCopiedTarget] = useState<'cli' | 'prompt' | 'skill' | null>(null);
 
   const activeSlide = WALKTHROUGH_SLIDES[activeIndex] ?? WALKTHROUGH_SLIDES[0]!;
 
-  const copyText = async (target: 'skill' | 'prompt' | 'cli', text: string): Promise<void> => {
+  const copyText = async (target: 'cli' | 'prompt' | 'skill', text: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(target);
@@ -90,11 +91,11 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
   };
 
   const activeSnippet =
-    skillTab === 'prompt'
-      ? ARTIFACT_STARTER_PROMPT
-      : skillTab === 'skill'
-        ? ARTIFACT_AGENT_SKILL_MD
-        : CLI_INSTALL_SNIPPET;
+    skillTab === 'cli'
+      ? `${AGENT_INSTALL_COMMAND}\nspaps-artifacts login`
+      : skillTab === 'prompt'
+        ? ARTIFACT_STARTER_PROMPT
+        : ARTIFACT_AGENT_SKILL_MD;
 
   return (
     <div className="space-y-6" data-testid="public-showcase">
@@ -102,15 +103,16 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
       <div className="space-y-3">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-medium text-stone-700">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-          Interactive TypeScript Artifacts &middot; Auth by Sweet Potato (SPAPS)
+          Agent-Published TypeScript Artifacts &middot; Auth by Sweet Potato (SPAPS)
         </div>
         <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-stone-950 leading-tight">
-          Share live React apps&mdash;with real access control.
+          Let your coding agent build &amp; publish live React apps.
         </h1>
         <p className="text-sm text-stone-600 leading-relaxed max-w-2xl">
-          Paste single-file TypeScript from your coding agent, run it inside an isolated offline
-          sandbox, and flip between Private, Team, Public (&ldquo;Anyone with the link&rdquo;), or
-          external email invites in one click.
+          Install the CLI &amp; skill once. Your agent writes the TypeScript app, uploads it
+          directly from the terminal, fixes any compile errors automatically, and returns a live
+          link you can lock to Private, Team, Public (&ldquo;Anyone with the link&rdquo;), or
+          invited emails.
         </p>
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -145,7 +147,18 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
             data-testid="raw-skill-link"
             className="inline-flex items-center gap-1 text-xs font-medium text-stone-600 hover:text-stone-950 px-2 py-1.5 underline-offset-2 hover:underline"
           >
-            <span>View /skill.md</span>
+            <span>/skill.md</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+
+          <a
+            href="/cli.mjs"
+            target="_blank"
+            rel="noreferrer"
+            data-testid="raw-cli-link"
+            className="inline-flex items-center gap-1 text-xs font-medium text-stone-600 hover:text-stone-950 px-2 py-1.5 underline-offset-2 hover:underline"
+          >
+            <span>/cli.mjs</span>
             <ExternalLink className="w-3 h-3" />
           </a>
         </div>
@@ -245,27 +258,38 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
         </div>
       </section>
 
-      {/* Copy & Paste Agent Skill + Starter Prompt Card */}
+      {/* Connect Your Coding Agent (Direct Upload CLI + Skill + Prompt) */}
       <section
         className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs space-y-3.5"
         data-testid="agent-skill-card"
       >
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-stone-950 flex items-center gap-1.5">
-              <Terminal className="w-4 h-4 text-stone-700" />
-              Copy-paste skill &amp; starter prompt for coding agents
-            </h2>
-            <p className="text-xs text-stone-500 leading-relaxed">
-              Give this to Claude Code, Codex, Cursor, or ChatGPT (or derive your own team skills
-              from it) so every generated <code className="font-mono">.tsx</code> artifact compiles
-              on the first paste, matches this design, and lets SPAPS handle authentication.
-            </p>
-          </div>
+        <div className="space-y-1">
+          <h2 className="text-sm font-semibold text-stone-950 flex items-center gap-1.5">
+            <Terminal className="w-4 h-4 text-stone-700" />
+            Connect your coding agent (Claude Code, Codex, Cursor)
+          </h2>
+          <p className="text-xs text-stone-500 leading-relaxed">
+            No copying code into forms. Install the zero-dependency CLI + skill, approve once in
+            your browser, and let your agent run{' '}
+            <code className="font-mono text-stone-700">spaps-artifacts publish</code> directly from
+            the terminal.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSkillTab('cli')}
+              data-testid="skill-tab-cli"
+              className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                skillTab === 'cli'
+                  ? 'bg-white text-stone-950 shadow-xs'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              1-line setup
+            </button>
             <button
               type="button"
               onClick={() => setSkillTab('prompt')}
@@ -290,47 +314,38 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
             >
               Full SKILL.md
             </button>
-            <button
-              type="button"
-              onClick={() => setSkillTab('cli')}
-              data-testid="skill-tab-cli"
-              className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                skillTab === 'cli'
-                  ? 'bg-white text-stone-950 shadow-xs'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              Install CLI
-            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void copyText('prompt', ARTIFACT_STARTER_PROMPT)}
-              data-testid="copy-starter-prompt-button"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-            >
-              {copiedTarget === 'prompt' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-700" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 text-stone-500" />
-              )}
-              <span>{copiedTarget === 'prompt' ? 'Copied prompt' : 'Copy prompt'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void copyText('skill', ARTIFACT_AGENT_SKILL_MD)}
-              data-testid="copy-agent-skill-button"
+              onClick={() =>
+                void copyText(
+                  skillTab,
+                  skillTab === 'cli'
+                    ? `${AGENT_INSTALL_COMMAND}\nspaps-artifacts login`
+                    : skillTab === 'prompt'
+                      ? ARTIFACT_STARTER_PROMPT
+                      : ARTIFACT_AGENT_SKILL_MD,
+                )
+              }
+              data-testid="copy-active-snippet-button"
               className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 cursor-pointer"
             >
-              {copiedTarget === 'skill' ? (
+              {copiedTarget === skillTab ? (
                 <Check className="w-3.5 h-3.5 text-emerald-300" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{copiedTarget === 'skill' ? 'Copied SKILL.md' : 'Copy full SKILL.md'}</span>
+              <span>
+                {copiedTarget === skillTab
+                  ? 'Copied'
+                  : skillTab === 'cli'
+                    ? 'Copy setup command'
+                    : skillTab === 'prompt'
+                      ? 'Copy starter prompt'
+                      : 'Copy full SKILL.md'}
+              </span>
             </button>
           </div>
         </div>
@@ -342,23 +357,13 @@ export const PublicShowcase: React.FC<PublicShowcaseProps> = ({ onOpenPublicDemo
           {activeSnippet}
         </pre>
 
-        {skillTab === 'cli' && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => void copyText('cli', CLI_INSTALL_SNIPPET)}
-              data-testid="copy-cli-install-button"
-              className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-            >
-              {copiedTarget === 'cli' ? (
-                <Check className="w-3 h-3 text-emerald-700" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-              <span>{copiedTarget === 'cli' ? 'Copied command' : 'Copy install command'}</span>
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
+          <span>
+            Then ask your agent: &ldquo;Build an interactive pricing calculator and publish it to
+            SPAPS Artifacts.&rdquo;
+          </span>
+          <span className="font-mono text-stone-400">Node 18+ &middot; zero deps</span>
+        </div>
       </section>
     </div>
   );

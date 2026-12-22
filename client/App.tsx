@@ -32,6 +32,8 @@ import { ArtifactPane } from './components/ArtifactPane.js';
 import { SpapsGate, type MfaChallengeState } from './components/SpapsGate.js';
 import { HostedBanner } from './components/HostedBanner.js';
 import { PublicShowcase } from './components/PublicShowcase.js';
+import { ConnectAgentPage } from './components/ConnectAgentPage.js';
+import { AgentAccessModal } from './components/AgentAccessModal.js';
 import {
   Loader2,
   ShieldAlert,
@@ -47,6 +49,7 @@ import {
 type RouteState =
   | { kind: 'hub'; slug: string | null }
   | { kind: 'share'; slug: string }
+  | { kind: 'connect'; code: string }
   | { kind: 'callback' };
 
 const DEFAULT_PUBLIC_CONFIG: PublicClientConfig = {
@@ -58,9 +61,13 @@ const DEFAULT_PUBLIC_CONFIG: PublicClientConfig = {
   creatorPriceDisplay: '$19 one-time (1 year)',
 };
 
-function parseRoute(pathname: string): RouteState {
+function parseRoute(pathname: string, search = ''): RouteState {
   if (pathname === '/auth/callback') {
     return { kind: 'callback' };
+  }
+  if (pathname === '/connect' || pathname === '/connect/') {
+    const params = new URLSearchParams(search);
+    return { kind: 'connect', code: (params.get('code') || '').trim().toUpperCase() };
   }
   const shareMatch = /^\/a\/([^/]+)\/?$/.exec(pathname);
   if (shareMatch?.[1]) {
@@ -74,7 +81,9 @@ function parseRoute(pathname: string): RouteState {
 }
 
 export const App: React.FC = () => {
-  const [route, setRoute] = useState<RouteState>(() => parseRoute(window.location.pathname));
+  const [route, setRoute] = useState<RouteState>(() =>
+    parseRoute(window.location.pathname, window.location.search),
+  );
 
   const [spapsClient, setSpapsClient] = useState<SPAPSClient | null>(null);
   const [publicConfig, setPublicConfig] = useState<PublicClientConfig>(DEFAULT_PUBLIC_CONFIG);
@@ -106,6 +115,7 @@ export const App: React.FC = () => {
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [openInEditMode, setOpenInEditMode] = useState<boolean>(false);
   const [creating, setCreating] = useState<boolean>(false);
+  const [agentModalOpen, setAgentModalOpen] = useState<boolean>(false);
 
   // Active artifact view state (shared by Hub & Share view)
   const [activeDetail, setActiveDetail] = useState<ArtifactDetailResponse | null>(null);
@@ -122,12 +132,13 @@ export const App: React.FC = () => {
     } else {
       window.history.pushState({}, '', to);
     }
-    setRoute(parseRoute(new URL(to, window.location.origin).pathname));
+    const parsed = new URL(to, window.location.origin);
+    setRoute(parseRoute(parsed.pathname, parsed.search));
   }, []);
 
   useEffect(() => {
     const onPopState = (): void => {
-      setRoute(parseRoute(window.location.pathname));
+      setRoute(parseRoute(window.location.pathname, window.location.search));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -362,7 +373,7 @@ export const App: React.FC = () => {
   }, [booting, route.kind, route.kind === 'hub' ? route.slug : null, accessToken, Boolean(me)]);
 
   // Load selected artifact detail (both Share view /a/:slug and Hub view)
-  const slugToLoad = route.kind === 'share' ? route.slug : selectedSlug;
+  const slugToLoad = route.kind === 'share' ? route.slug : route.kind === 'hub' ? selectedSlug : null;
 
   const loadArtifactDetail = useCallback(
     async (slug: string, token: string | null): Promise<void> => {
@@ -413,7 +424,7 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (booting || route.kind === 'callback') return;
+    if (booting || route.kind === 'callback' || route.kind === 'connect') return;
     if (route.kind === 'hub' && !me) return;
     if (!slugToLoad) {
       setActiveDetail(null);
@@ -582,6 +593,44 @@ export const App: React.FC = () => {
       <div className="min-h-screen bg-[#faf9f7] flex items-center justify-center gap-2 text-xs text-stone-500">
         <Loader2 className="w-4 h-4 animate-spin" />
         Verifying your SPAPS magic link...
+      </div>
+    );
+  }
+
+  // Coding Agent device approval route (/connect?code=XXXX-YYYY)
+  if (route.kind === 'connect') {
+    const connectRedirect = route.code
+      ? `/connect?code=${encodeURIComponent(route.code)}`
+      : '/connect';
+    if (!me || !accessToken) {
+      return (
+        <div className="min-h-screen flex flex-col bg-[#faf9f7]">
+          {renderBanner}
+          <div className="flex-1">
+            <SpapsGate
+              client={spapsClient}
+              apiUrl={publicConfig.apiUrl}
+              headline="Sign in to authorize your coding agent"
+              subtitle="Verify your Sweet Potato (SPAPS) account to let your terminal CLI publish directly."
+              redirectPath={connectRedirect}
+              onAuthenticated={async (token, refresh) => {
+                await establishVerifiedSession(token, refresh);
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen flex flex-col bg-[#faf9f7]">
+        {renderBanner}
+        <ConnectAgentPage
+          token={accessToken}
+          me={me}
+          initialCode={route.code}
+          onOpenHub={() => navigate('/')}
+        />
       </div>
     );
   }
@@ -854,6 +903,7 @@ export const App: React.FC = () => {
             setSelectedSlug(slug);
           }}
           onCreateFromTemplate={handleCreateFromTemplate}
+          onOpenConnectAgent={() => setAgentModalOpen(true)}
           onUpgrade={handleStartUpgrade}
           onSignOut={handleSignOut}
         />
@@ -890,6 +940,10 @@ export const App: React.FC = () => {
           </div>
         )}
       </div>
+
+      {agentModalOpen && (
+        <AgentAccessModal token={accessToken} onClose={() => setAgentModalOpen(false)} />
+      )}
     </div>
   );
 };

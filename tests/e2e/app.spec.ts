@@ -2,8 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import { test, expect } from '@playwright/test';
+
+const execFileAsync = promisify(execFile);
 import { createApp, type CreatedApp } from '../../server/app.js';
 import type { ArtifactDetailResponse, ArtifactGrant } from '../../shared/types.js';
 import { MockSpapsServer } from '../helpers/mock-spaps.js';
@@ -472,19 +476,120 @@ test.describe('SPAPS Artifacts End-to-End Browser Verification', () => {
         .toBe(true);
     }
 
-    // Verify starter prompt, full SKILL.md, CLI install tabs, and raw /skill.md endpoint
+    // Verify 1-line setup, starter prompt, full SKILL.md tabs, and raw /skill.md + /cli.mjs endpoints
     await expect(page.getByTestId('agent-skill-preview')).toContainText(
-      'Build a single-file interactive TypeScript React (.tsx) artifact',
+      'curl -fsSL https://artifacts.sweetpotato.dev/cli.mjs',
+    );
+    await page.getByTestId('skill-tab-prompt').click();
+    await expect(page.getByTestId('agent-skill-preview')).toContainText(
+      'publish it directly to SPAPS Artifacts via the CLI',
     );
     await page.getByTestId('skill-tab-skill').click();
     await expect(page.getByTestId('agent-skill-preview')).toContainText('spaps-artifacts-builder');
-    await page.getByTestId('skill-tab-cli').click();
-    await expect(page.getByTestId('agent-skill-preview')).toContainText(
-      'curl -fsSL https://artifacts.sweetpotato.dev/skill.md',
-    );
 
     const skillRes = await page.request.get(`${appUrl}/skill.md`);
     expect(skillRes.status()).toBe(200);
-    expect(await skillRes.text()).toContain('name: spaps-artifacts-builder');
+    expect(await skillRes.text()).toContain('spaps-artifacts publish');
+
+    const cliRes = await page.request.get(`${appUrl}/cli.mjs`);
+    expect(cliRes.status()).toBe(200);
+    expect(await cliRes.text()).toContain('/api/artifacts/publish');
+  });
+
+  test('coding agent device login (/connect) -> real CLI publish -> live interactive render -> Hub token revoke', async ({
+    page,
+  }) => {
+    // 1. Agent starts device authorization
+    const startRes = await page.request.post(`${appUrl}/api/agent/device/start`, {
+      data: { label: 'Playwright Agent CLI' },
+    });
+    expect(startRes.status()).toBe(200);
+    const { deviceCode, userCode, verifyUrl } = (await startRes.json()) as {
+      deviceCode: string;
+      userCode: string;
+      verifyUrl: string;
+    };
+
+    // 2. User opens /connect?code=... -> signs in with SPAPS -> clicks Approve coding agent
+    await page.goto(verifyUrl);
+    await expect(page.getByTestId('spaps-gate')).toBeVisible();
+    await page.getByRole('button', { name: 'Password', exact: true }).click();
+    await page.locator('#spaps-pw-email').fill('alice@acme.example');
+    await page.locator('#spaps-pw-password').fill('OwnerPassword123!');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+    await expect(page.getByTestId('connect-agent-page')).toBeVisible();
+    await expect(page.getByTestId('device-code-input')).toHaveValue(userCode);
+    await page.getByTestId('approve-agent-button').click();
+    await expect(page.getByTestId('agent-approved-banner')).toBeVisible();
+
+    // 3. Agent polls and receives revocable art_pat_... token
+    const pollRes = await page.request.post(`${appUrl}/api/agent/device/poll`, {
+      data: { deviceCode },
+    });
+    expect(pollRes.status()).toBe(200);
+    const pollJson = (await pollRes.json()) as { status: string; token: string };
+    expect(pollJson.status).toBe('approved');
+    expect(pollJson.token.startsWith('art_pat_')).toBe(true);
+
+    // 4. Download real /cli.mjs and run `node cli.mjs publish` straight from the shell
+    const cliText = await (await page.request.get(`${appUrl}/cli.mjs`)).text();
+    const cliDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spaps-cli-e2e-'));
+    try {
+      const cliFile = path.join(cliDir, 'spaps-artifacts.mjs');
+      const artifactFile = path.join(cliDir, 'agent-demo.tsx');
+      fs.writeFileSync(cliFile, cliText, 'utf8');
+      fs.writeFileSync(artifactFile, PRIVATE_CLIENT_TSX, 'utf8');
+
+      const { stdout: publishOut } = await execFileAsync(
+        process.execPath,
+        [
+          cliFile,
+          'publish',
+          artifactFile,
+          '--title',
+          'CLI Uploaded Live App',
+          '--slug',
+          'cli-uploaded-live-app',
+          '--visibility',
+          'public',
+        ],
+        {
+          env: {
+            ...process.env,
+            SPAPS_ARTIFACTS_TOKEN: pollJson.token,
+            SPAPS_ARTIFACTS_URL: appUrl,
+          },
+          encoding: 'utf8',
+        },
+      );
+      expect(publishOut).toContain('Published (created): CLI Uploaded Live App');
+      expect(publishOut).toContain(`${appUrl}/a/cli-uploaded-live-app`);
+
+      // 5. Open the live URL published by the agent and interact with it!
+      await page.goto(`${appUrl}/a/cli-uploaded-live-app`);
+      const frame = page.frameLocator('[data-testid="artifact-sandbox-iframe"]');
+      await expect(frame.getByTestId('private-artifact-heading')).toHaveText(
+        'Confidential Client Artifact',
+      );
+      await frame.getByTestId('approve-scope-btn').click();
+      await expect(frame.getByTestId('approve-scope-btn')).toHaveText('Scope Approved');
+
+      // 6. Owner opens Hub -> Connect Agent CLI -> revokes token -> CLI whoami fails with 401
+      await page.goto(`${appUrl}/`);
+      await expect(page.getByTestId('hub-layout')).toBeVisible();
+      await page.getByTestId('open-connect-agent-button').click();
+      await expect(page.getByTestId('agent-access-modal')).toBeVisible();
+      await expect(page.getByTestId('agent-tokens-list')).toContainText('Coding Agent CLI');
+      await page.getByRole('button', { name: 'Revoke' }).first().click();
+      await expect(page.getByTestId('agent-tokens-list')).toHaveCount(0);
+
+      const postRevokeMe = await page.request.get(`${appUrl}/api/me`, {
+        headers: { Authorization: `Bearer ${pollJson.token}` },
+      });
+      expect(postRevokeMe.status()).toBe(401);
+    } finally {
+      fs.rmSync(cliDir, { recursive: true, force: true });
+    }
   });
 });

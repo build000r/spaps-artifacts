@@ -6,6 +6,7 @@ import { loadConfig, type AppConfig } from './config.js';
 import { ArtifactStore } from './db.js';
 import { createApiRouter } from './routes.js';
 import { ARTIFACT_AGENT_SKILL_MD } from '../shared/agent-skill.js';
+import { renderAgentCliScript } from './cli-script.js';
 
 export interface CreatedApp {
   app: Express;
@@ -29,6 +30,13 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<Cre
   // LLM-native raw skill file for AI coding agents (Claude Code, Codex, Cursor, ChatGPT)
   app.get('/skill.md', (_req: Request, res: Response) => {
     res.type('text/markdown; charset=utf-8').status(200).send(ARTIFACT_AGENT_SKILL_MD);
+  });
+
+  // Zero-dependency Node 18+ CLI uploader so coding agents publish directly from the terminal
+  app.get('/cli.mjs', (req: Request, res: Response) => {
+    const host = req.get('host') || `localhost:${config.port}`;
+    const baseUrl = (config.publicAppUrl || `${req.protocol}://${host}`).replace(/\/+$/, '');
+    res.type('text/javascript; charset=utf-8').status(200).send(renderAgentCliScript(baseUrl));
   });
 
   // Return JSON 404 for unknown API routes

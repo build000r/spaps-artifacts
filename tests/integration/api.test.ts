@@ -653,16 +653,152 @@ describe('SPAPS Artifacts Server & Compiler Integration Suite', () => {
     });
   });
 
-  describe('LLM-Native Agent Skill Endpoint (/skill.md)', () => {
-    it('serves GET /skill.md as text/markdown with compiler allowlist and SPAPS auth rules', async () => {
-      const res = await fetch(`${baseUrl}/skill.md`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get('content-type') || '').toContain('text/markdown');
-      const body = await res.text();
-      expect(body).toContain('name: spaps-artifacts-builder');
-      expect(body).toContain('lucide-react');
-      expect(body).toContain('Sweet Potato (SPAPS)');
-      expect(body).not.toMatch(/spaps_sec_[A-Za-z0-9_-]{8,}/);
+  describe('Coding Agent Direct Upload, Device Login & CLI (/cli.mjs, /skill.md)', () => {
+    it('serves GET /skill.md and executable GET /cli.mjs pointing at server origin', async () => {
+      const skillRes = await fetch(`${baseUrl}/skill.md`);
+      expect(skillRes.status).toBe(200);
+      expect(skillRes.headers.get('content-type') || '').toContain('text/markdown');
+      const skillBody = await skillRes.text();
+      expect(skillBody).toContain('name: spaps-artifacts-builder');
+      expect(skillBody).toContain('spaps-artifacts publish');
+      expect(skillBody).toContain('NEVER ask the user to copy and paste code');
+      expect(skillBody).not.toMatch(/spaps_sec_[A-Za-z0-9_-]{8,}/);
+
+      const cliRes = await fetch(`${baseUrl}/cli.mjs`);
+      expect(cliRes.status).toBe(200);
+      expect(cliRes.headers.get('content-type') || '').toContain('javascript');
+      const cliBody = await cliRes.text();
+      expect(cliBody).toContain('#!/usr/bin/env node');
+      expect(cliBody).toContain('/api/artifacts/publish');
+      expect(cliBody).toContain('/api/agent/device/start');
+      expect(cliBody).toContain(baseUrl);
+    });
+
+    it('completes device login -> single-use handoff -> direct upsert publish -> live SPAPS enforcement -> instant revoke', async () => {
+      // 1. Agent starts device flow
+      const start = await api('/api/agent/device/start', {
+        method: 'POST',
+        body: { label: 'Claude Code Test' },
+      });
+      expect(start.status).toBe(200);
+      const deviceCode = String(start.json.deviceCode);
+      const userCode = String(start.json.userCode);
+      expect(String(start.json.verifyUrl)).toContain(`/connect?code=${encodeURIComponent(userCode)}`);
+
+      // Poll before approval -> pending
+      const pollPending = await api('/api/agent/device/poll', {
+        method: 'POST',
+        body: { deviceCode },
+      });
+      expect(pollPending.status).toBe(200);
+      expect(pollPending.json.status).toBe('pending');
+
+      // 2. Signed-in SPAPS browser user approves device code
+      const approve = await api('/api/agent/device/approve', {
+        method: 'POST',
+        token: ownerUser.token,
+        body: { userCode },
+      });
+      expect(approve.status).toBe(200);
+      expect(approve.json.approved).toBe(true);
+      const tokenId = String((approve.json.tokenSummary as { id: string }).id);
+
+      // 3. Poll receives personal agent token ONCE; second poll returns expired
+      const pollApproved = await api('/api/agent/device/poll', {
+        method: 'POST',
+        body: { deviceCode },
+      });
+      expect(pollApproved.status).toBe(200);
+      expect(pollApproved.json.status).toBe('approved');
+      const agentToken = String(pollApproved.json.token);
+      expect(agentToken.startsWith('art_pat_')).toBe(true);
+
+      const pollAgain = await api('/api/agent/device/poll', {
+        method: 'POST',
+        body: { deviceCode },
+      });
+      expect(pollAgain.json.status).toBe('expired');
+
+      // 4. Agent token CANNOT mint new tokens or approve device codes (strict 403)
+      const mintAttempt = await api('/api/agent/tokens', {
+        method: 'POST',
+        token: agentToken,
+        body: { label: 'Escalation Attempt' },
+      });
+      expect(mintAttempt.status).toBe(403);
+
+      // 5. Agent publishes a brand-new private artifact + invites an external email directly
+      const created = await api('/api/artifacts/publish', {
+        method: 'POST',
+        token: agentToken,
+        body: {
+          title: 'Agent Published Estimator',
+          slug: 'agent-published-estimator',
+          visibility: 'private',
+          inviteEmails: ['partner-cli@example.com'],
+          sourceTsx: VALID_TSX,
+        },
+      });
+      expect(created.status).toBe(201);
+      expect(created.json.action).toBe('created');
+      expect(String(created.json.url)).toBe(`${baseUrl}/a/agent-published-estimator`);
+      expect((created.json.grants as ArtifactGrant[]).map((g) => g.granteeEmail)).toContain(
+        'partner-cli@example.com',
+      );
+
+      // 6. Agent updates the exact same slug in place (action='updated', flipped to public)
+      const updated = await api('/api/artifacts/publish', {
+        method: 'POST',
+        token: agentToken,
+        body: {
+          title: 'Agent Published Estimator v2',
+          slug: 'agent-published-estimator',
+          visibility: 'public',
+          sourceTsx: VALID_TSX,
+        },
+      });
+      expect(updated.status).toBe(200);
+      expect(updated.json.action).toBe('updated');
+      expect((updated.json.artifact as { visibility: string }).visibility).toBe('public');
+
+      // 7. Another user cannot overwrite ownerUser's slug (strict 403 IDOR block)
+      const guestTokenMint = await api('/api/agent/tokens', {
+        method: 'POST',
+        token: guestUser.token,
+        body: { label: 'Guest CLI' },
+      });
+      expect(guestTokenMint.status).toBe(201);
+      const guestAgentToken = String(guestTokenMint.json.token);
+
+      const hijack = await api('/api/artifacts/publish', {
+        method: 'POST',
+        token: guestAgentToken,
+        body: {
+          title: 'Hijacked',
+          slug: 'agent-published-estimator',
+          sourceTsx: VALID_TSX,
+        },
+      });
+      expect(hijack.status).toBe(403);
+
+      // 8. Live SPAPS outage fails closed with 503 even on valid agent tokens
+      mockSpaps.outageMode = true;
+      try {
+        const outageRes = await api('/api/me', { token: agentToken });
+        expect(outageRes.status).toBe(503);
+      } finally {
+        mockSpaps.outageMode = false;
+      }
+
+      // 9. Browser revokes agent token -> immediate 401
+      const revokeRes = await api(`/api/agent/tokens/${tokenId}`, {
+        method: 'DELETE',
+        token: ownerUser.token,
+      });
+      expect(revokeRes.status).toBe(200);
+
+      const afterRevoke = await api('/api/me', { token: agentToken });
+      expect(afterRevoke.status).toBe(401);
     });
   });
 });

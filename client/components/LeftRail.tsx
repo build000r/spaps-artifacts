@@ -20,6 +20,7 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Terminal,
 } from 'lucide-react';
 
 interface LeftRailProps {
@@ -30,6 +31,7 @@ interface LeftRailProps {
   upgrading?: boolean;
   onSelectSlug: (slug: string) => void;
   onCreateFromTemplate: (template: StarterTemplate) => Promise<void>;
+  onOpenConnectAgent?: () => void;
   onUpgrade?: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
@@ -52,6 +54,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   upgrading = false,
   onSelectSlug,
   onCreateFromTemplate,
+  onOpenConnectAgent,
   onUpgrade,
   onSignOut,
 }) => {
@@ -358,6 +361,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             {me.isTeamMember ? 'Team' : 'Guest'}
           </span>
         </div>
+        {onOpenConnectAgent && (
+          <button
+            type="button"
+            onClick={onOpenConnectAgent}
+            data-testid="open-connect-agent-button"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-100 hover:text-stone-950 transition-colors cursor-pointer"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            Connect Agent CLI
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void onSignOut()}

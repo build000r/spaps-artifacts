@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import type {
+  AgentTokenSummary,
   ArtifactGrant,
   ArtifactRecord,
   ArtifactSummary,
@@ -35,6 +36,19 @@ interface GrantRow {
   grantee_user_id: string | null;
   granted_by_user_id: string;
   created_at: string;
+}
+
+interface AgentTokenRow {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  label: string;
+  token_hash: string;
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
 }
 
 interface CompiledSeedCacheEntry {
@@ -78,6 +92,20 @@ function toArtifactGrant(row: GrantRow): ArtifactGrant {
     status: row.grantee_user_id ? 'active' : 'pending',
     createdAt: row.created_at,
   };
+}
+
+function toAgentTokenSummary(row: AgentTokenRow): AgentTokenSummary {
+  return {
+    id: row.id,
+    label: row.label,
+    tokenPrefix: row.token_prefix,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 export function slugifyTitle(title: string): string {
@@ -147,6 +175,22 @@ export class ArtifactStore {
         compile_count INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, day_utc)
       );
+
+      CREATE TABLE IF NOT EXISTS agent_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_email TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        label TEXT NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        token_prefix TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_tokens_user ON agent_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_agent_tokens_hash ON agent_tokens(token_hash);
     `);
   }
 
@@ -381,13 +425,14 @@ export class ArtifactStore {
   createArtifact(input: {
     owner: VerifiedUser;
     title: string;
+    slug?: string;
     sourceTsx: string;
     compiledJs: string;
     compiledCss: string;
     visibility: ArtifactVisibility;
   }): ArtifactRecord {
     const id = crypto.randomUUID();
-    const slug = this.generateUniqueSlug(input.title);
+    const slug = this.generateUniqueSlug(input.slug || input.title);
     const now = new Date().toISOString();
 
     this.db
@@ -539,6 +584,92 @@ export class ArtifactStore {
       )
       .run(userId, dayUtc);
     return this.getCompilesToday(userId);
+  }
+
+  createAgentToken(
+    user: VerifiedUser,
+    label: string,
+  ): { token: string; record: AgentTokenSummary } {
+    const id = crypto.randomUUID();
+    const token = `art_pat_${crypto.randomBytes(24).toString('base64url')}`;
+    const tokenHash = sha256Hex(token);
+    const tokenPrefix = token.slice(0, 14);
+    const now = new Date().toISOString();
+    const cleanLabel = label.trim().slice(0, 80) || 'Coding Agent CLI';
+
+    this.db
+      .prepare(
+        `
+        INSERT INTO agent_tokens (
+          id, user_id, user_email, user_name, label,
+          token_hash, token_prefix, created_at, last_used_at, revoked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+      `,
+      )
+      .run(
+        id,
+        user.id,
+        user.email.toLowerCase(),
+        user.displayName,
+        cleanLabel,
+        tokenHash,
+        tokenPrefix,
+        now,
+      );
+
+    const row = this.db
+      .prepare('SELECT * FROM agent_tokens WHERE id = ?')
+      .get(id) as AgentTokenRow;
+    return {
+      token,
+      record: toAgentTokenSummary(row),
+    };
+  }
+
+  verifyAgentToken(rawToken: string): { tokenId: string; user: VerifiedUser } | null {
+    if (!rawToken.startsWith('art_pat_')) return null;
+    const tokenHash = sha256Hex(rawToken);
+    const row = this.db
+      .prepare('SELECT * FROM agent_tokens WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1')
+      .get(tokenHash) as AgentTokenRow | undefined;
+    if (!row) return null;
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE agent_tokens SET last_used_at = ? WHERE id = ?')
+      .run(now, row.id);
+
+    return {
+      tokenId: row.id,
+      user: {
+        id: row.user_id,
+        email: row.user_email,
+        displayName: row.user_name,
+      },
+    };
+  }
+
+  listAgentTokens(userId: string): AgentTokenSummary[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT * FROM agent_tokens
+        WHERE user_id = ? AND revoked_at IS NULL
+        ORDER BY created_at DESC
+      `,
+      )
+      .all(userId) as AgentTokenRow[];
+    return rows.map(toAgentTokenSummary);
+  }
+
+  revokeAgentToken(userId: string, tokenId: string): boolean {
+    const now = new Date().toISOString();
+    const info = this.db
+      .prepare(
+        'UPDATE agent_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL',
+      )
+      .run(now, tokenId, userId);
+    return info.changes > 0;
   }
 
   close(): void {

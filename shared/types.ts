@@ -156,3 +156,34 @@ export interface HealthResponse {
     reachable: boolean;
   };
 }
+
+export interface AgentTokenSummary {
+  id: string;
+  label: string;
+  tokenPrefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface AgentTokenCreatedResponse {
+  token: string;
+  record: AgentTokenSummary;
+}
+
+export interface DeviceAuthStartResponse {
+  deviceCode: string;
+  userCode: string;
+  verifyUrl: string;
+  expiresIn: number;
+  intervalSeconds: number;
+}
+
+export type DeviceAuthPollResponse =
+  | { status: 'pending' }
+  | { status: 'expired' }
+  | { status: 'approved'; token: string; email: string; label: string };
+
+export interface PublishArtifactResponse extends ArtifactDetailResponse {
+  action: 'created' | 'updated';
+  url: string;
+}
