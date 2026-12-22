@@ -44,27 +44,20 @@ Write React + TypeScript (`.tsx`) artifacts, compile and render them offline ins
 
 ## 60-Second Setup
 
-1. **Create a SPAPS application & keys**
-   - Guided onboarding (pre-configured for `http://localhost:5173`):
-     [https://app.sweetpotato.dev/onboarding?slug=spaps-artifacts&origin=http://localhost:5173](https://app.sweetpotato.dev/onboarding?slug=spaps-artifacts&origin=http://localhost:5173)
-   - Documentation: [https://docs.sweetpotato.dev](https://docs.sweetpotato.dev)
+Fork or clone this repository and get live **Free** SPAPS keys in under 2 minutes with **GitHub sign-in and zero credit card** (up to 3 isolated apps, 25 pooled MAU, 100 auth emails/month, Stripe test mode):
 
-2. **Install dependencies & configure `.env`**
+1. **Install dependencies & mint Free SPAPS keys into `.env` (2-command CLI)**
    ```bash
    npm install
-   cp .env.example .env
+   npx spaps login
+   npx spaps portal mint spaps-artifacts --origin http://localhost:5173 --vite --env-only > .env
+   echo "SPAPS_TEAM_ENTITLEMENT_KEY=team_member" >> .env
    ```
-   Fill in your keys in `.env` (`.env` is gitignored):
-   ```dotenv
-   SPAPS_API_URL=https://api.sweetpotato.dev
-   SPAPS_API_KEY=<your_server_secret_key>
-   VITE_SPAPS_API_URL=https://api.sweetpotato.dev
-   VITE_SPAPS_PUBLISHABLE_KEY=<your_browser_publishable_key>
-   SPAPS_TEAM_ENTITLEMENT_KEY=team_member
-   TEAM_EMAIL_DOMAINS=
-   ```
+   - **Browser fallback (or manual `.env` setup):** Open the pre-configured guided onboarding link for `http://localhost:5173` at
+     [https://app.sweetpotato.dev/onboarding?slug=spaps-artifacts&origin=http://localhost:5173](https://app.sweetpotato.dev/onboarding?slug=spaps-artifacts&origin=http://localhost:5173), copy `.env.example` to `.env`, and paste your `SPAPS_API_KEY` (`spaps_sec_...`, server-only) and `VITE_SPAPS_PUBLISHABLE_KEY` (`spaps_pub_...`, browser-safe). `.env` is gitignored.
+   - Documentation: [https://docs.sweetpotato.dev](https://docs.sweetpotato.dev)
 
-3. **Run the dev server**
+2. **Run the dev server**
    ```bash
    npm run dev
    ```
@@ -74,7 +67,7 @@ Write React + TypeScript (`.tsx`) artifacts, compile and render them offline ins
      - **Q4 Launch Readiness Board** (`/a/q4-launch-readiness-board`, `team`)
      - **Client Proposal & Milestone Estimator** (`/a/client-proposal-milestone-estimator`, `private`)
 
-4. **Production build & start**
+3. **Production build & start**
    ```bash
    npm run build
    npm start
@@ -116,5 +109,5 @@ npm run test:e2e         # Playwright real-browser E2E tests against built app +
 
 ## License & Commercial Notice
 
-- This demo repository (`spaps-artifacts`) is open source under the [MIT License](./LICENSE).
-- **Sweet Potato (SPAPS)** (`https://api.sweetpotato.dev`, `spaps-sdk`) is a **proprietary hosted SaaS** ($99/month developer plan for up to 3 staging applications, pre-1.0, with no free tier or trial). SPAPS itself is not open source or self-hosted.
+- This demo repository (`spaps-artifacts`) and published SPAPS client packages (`spaps-sdk`, `spaps-types`, `spaps` CLI, `spaps-issue-reporting-react`, `spaps` Python client) are open source under the [MIT License](./LICENSE).
+- **Sweet Potato (SPAPS)** (`https://api.sweetpotato.dev`, `https://app.sweetpotato.dev`) is a **proprietary hosted SaaS** (pre-1.0): **Free tier ($0/month, no credit card)** with GitHub sign-in includes up to 3 isolated apps, 25 pooled MAU, 100 auth emails/month (10/hr per-app burst cap), and Stripe test mode; **Pro ($49/month, monthly only)** upgrades in place on the exact same apps and keys for unlimited apps, 1,000 pooled MAU, live Stripe, and paid email/SMS/notification/channel rails (Studio $99/mo, Scale $299/mo, and annual billing are planned for Wave 2; existing $99/mo subscribers remain honored). SPAPS itself is not open source or self-hosted.
